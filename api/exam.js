@@ -502,6 +502,12 @@ function getProviders() {
       { name: 'Mistral/' + (process.env.MISTRAL_MODEL || 'open-mistral-nemo'), key: process.env.MISTRAL_API_KEY, endpoint: 'https://api.mistral.ai/v1/chat/completions', model: process.env.MISTRAL_MODEL || 'open-mistral-nemo', jsonMode: false, headers: {} }
     );
   }
+  // ✅ v10.3 — PONT AXIA (axia-chi / Convex) : inactif sans AXIA_AI_TOKEN.
+  if (process.env.AXIA_AI_TOKEN) {
+    providers.push(
+      { name: 'Axia', key: process.env.AXIA_AI_TOKEN, endpoint: process.env.AXIA_AI_BASE_URL || 'https://rapid-kudu-677.eu-west-1.convex.site/v1/chat/completions', model: process.env.AXIA_MODEL || 'axia-edge', jsonMode: true, headers: {} }
+    );
+  }
   return providers;
 }
 

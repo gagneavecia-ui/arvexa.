@@ -566,6 +566,14 @@ function getProviders() {
       endpoint: 'https://api.mistral.ai/v1/chat/completions',
       model: process.env.MISTRAL_MODEL || 'open-mistral-nemo',
       headers: {}
+    } : null,
+    // ✅ v10.3 — PONT AXIA (axia-chi / Convex) : inactif sans AXIA_AI_TOKEN.
+    process.env.AXIA_AI_TOKEN ? {
+      name: 'Axia',
+      key: process.env.AXIA_AI_TOKEN,
+      endpoint: process.env.AXIA_AI_BASE_URL || 'https://rapid-kudu-677.eu-west-1.convex.site/v1/chat/completions',
+      model: process.env.AXIA_MODEL || 'axia-edge',
+      headers: {}
     } : null
   ].filter(Boolean);
 }

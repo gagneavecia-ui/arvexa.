@@ -716,6 +716,18 @@ function getProviders() {
       // ✅ v8.9 — si le modèle de l'env n'existe pas → modèles stables connus
       fallbackModels: ['gemini-flash-latest', 'gemini-2.0-flash'],
       gemini: true
+    },
+    // ✅ v10.3 — PONT AXIA : serveur IA externe (axia-chi / Convex rapid-kudu-677).
+    // INACTIF tant que AXIA_AI_TOKEN n'est pas défini dans Vercel (le filtre
+    // sur la clé l'écarte automatiquement). Quand actif, il ferme la chaîne
+    // en dernier recours : les clés natives restent prioritaires.
+    {
+      name: 'Axia',
+      key: process.env.AXIA_AI_TOKEN,
+      endpoint: process.env.AXIA_AI_BASE_URL || 'https://rapid-kudu-677.eu-west-1.convex.site/v1/chat/completions',
+      model: process.env.AXIA_MODEL || 'axia-edge',
+      fallbackModels: [],
+      jsonMode: true
     }
   ].filter((p) => Boolean(p.key));
 }

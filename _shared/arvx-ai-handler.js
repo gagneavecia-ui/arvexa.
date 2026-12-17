@@ -91,6 +91,26 @@ const GROQ_VISION = [
   'meta-models/muse-spark-open', /* limited preview : 404 inoffensif si absent */
 ];
 
+/* ✅ v10.9f — BOUCLES DE RÉPÉTITION (test réel : « la même phrase » répétée
+   ~100 fois sur UNE SEULE LIGNE — 18000 chars de garbage) : le split('\n')
+   ne voit rien sur une ligne unique. Détection par fenêtres de 7 mots :
+   si un fragment de 7 mots consécutifs apparaît ≥ 5 fois, c'est une boucle
+   LLM → réponse rejetée, le modèle suivant prend le relais. */
+function looksLoop(text) {
+  const words = String(text || '').split(/\s+/).filter(Boolean);
+  if (words.length < 60) return false;
+  const W = 7;
+  const seen = {};
+  let maxRepeat = 1;
+  for (let i = 0; i + W <= words.length; i++) {
+    const s = words.slice(i, i + W).join(' ').toLowerCase();
+    seen[s] = (seen[s] || 0) + 1;
+    if (seen[s] > maxRepeat) maxRepeat = seen[s];
+    if (maxRepeat >= 5) return true;
+  }
+  return maxRepeat >= 5;
+}
+
 /* ✅ v8.42 — détection de réponses INUTILES : un modèle qui répond « je ne
    peux pas lire ce manuscrit » ou renvoie une description au lieu de la
    transcription est traité comme UN ÉCHEC → le modèle suivant prend le
@@ -108,6 +128,8 @@ function looksUseless(text) {
      lignes identiques en boucle, « … » en série. */
   const dots = (t.match(/\.{2,}|…/g) || []).length;                 // « ... », « … »
   if (dots >= 8) return true;
+  /* ✅ v10.9f — boucle LLM (même fragment répété en série) */
+  if (looksLoop(t)) return true;
   const dottedLines = t.split('\n').filter((l) => /^\s*[\.\u2026\s]+\s*$/.test(l)).length;
   if (dottedLines >= 3) return true;
   const lines = t.split('\n').map((l) => l.trim()).filter(Boolean);

@@ -62,7 +62,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
    particle-1, nemotron-3.5-super-vl, nemotron-3-nano-omni, gemma-4-31b,
    gemma-4-26b-a4b. La course et le secours sont réalignés SUR CE CATALOGUE RÉEL. */
 const RACE_SET = {
-  gemini: ['gemini-flash-latest'],
+  gemini: ['gemini-3.8-flash'],
   openrouter: [
     'google/gemma-4-31b-it:free',
     'nvidia/nemotron-3.5-super-vl:free',
@@ -76,7 +76,11 @@ const RACE_SET = {
 
 /* Cascade séquentielle COMPLÈTE (secours) — modèle par modèle, en sautant
    ceux que la course vient d'essayer sans succès. */
-const GEMINI_MODELS = ['gemini-flash-latest', 'gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash'];
+/* ✅ v10.9b — RECALIBRAGE GEMINI (sonde réelle 17/12/2026, diag d'un 502 :
+   gemini-flash-latest / 2.5-flash / 2.5-flash-lite / 2.0-flash répondent
+   TOUS 404) : le nom qui marche aujourd'hui est gemini-3.8-flash (le défaut
+   de l'analyse api/progress.js — les analyses réussissent dessus). */
+const GEMINI_MODELS = ['gemini-3.8-flash', 'gemini-flash-latest', 'gemini-2.5-flash', 'gemini-2.0-flash'];
 const OR_VISION = [
   'particle-ai/particle-1:free',
   'google/gemma-4-26b-a4b-it:free',
@@ -395,6 +399,10 @@ async function raceVision(parts, maxTok, tried) {
       budget le permet. Élève doit voir 0 erreur. */
 async function generate(mode, v) {
   const started = Date.now();
+  /* ✅ v10.9b — dead est RÉINITIALISÉ à CHAQUE requête : l'ancien flag
+     module-scope ne repartait jamais (un 401/403 ponctuel mettait un
+     fournisseur à la terre pour toute la vie de l'instance chaude). */
+  dead.openrouter = false; dead.gemini = false; dead.groq = false;
   const parts = partsFor(mode, v);
   /* ✅ v10.9 — 4500 pour l'OCR : une page manuscrite dense va jusqu'à ~500
      mots + instruction anti-« ... » (les [illisible] comptent) — 3000 tronquait

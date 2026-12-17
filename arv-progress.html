@@ -4887,7 +4887,7 @@ window.firebaseAuth = auth;
 window.ARVX_AI_AUTH_PROVIDER = async () => (auth.currentUser ? await getIdToken(auth.currentUser, true) : null);
 
 const MIN_CONTENT_LENGTH = 40;
-const MAX_CONTENT_LENGTH = 30000; // ✅ v10.9 — relevé de 2500 à 30000 caractères (~5 000 mots) : capacité réelle testée des IA (Groq 131k tokens, Gemini ~1M). Aligné serveur (api/progress.js).
+const MAX_CONTENT_LENGTH = 4000; // ✅ v10.10 — réduit de 30000 à 4000 caractères (~650 mots) : allègement volontaire pour économiser les tokens des modèles gratuits et éviter les pannes. Aligné serveur (api/progress.js).
 /* ✅ v10.9 — SONS DISCRETS ARVEXA (demande propriétaire : « concernant les
    sons … c'est à toi de les idées où les sons vont bien ») :
    moteur Web Audio INLINE (zéro fichier, zéro réseau, zéro latence).
@@ -4929,7 +4929,12 @@ window.ARVX_SND = (function () {
     pop:   () => tone(320, 0.09, 'triangle', 0.11, 0, 170),
     tick:  () => tone(1050, 0.05, 'sine', 0.04),
     err:   () => { tone(220, 0.22, 'sine', 0.09); tone(183, 0.26, 'sine', 0.08, 0.15); },
-    click: () => tone(660, 0.05, 'sine', 0.045)
+    click: () => tone(660, 0.05, 'sine', 0.045),
+    /* ✅ v10.10 — sons premium doux : démarrage d'analyse, succès, QCM */
+    start:   () => { tone(392, 0.10, 'sine', 0.055); tone(523.25, 0.16, 'sine', 0.055, 0.09); },
+    success: () => { [587.33, 698.46, 880, 1174.66].forEach((f, i) => tone(f, 0.34, i === 3 ? 'sine' : 'triangle', 0.06, i * 0.12)); },
+    good:    () => { tone(783.99, 0.10, 'sine', 0.07); tone(1046.5, 0.16, 'sine', 0.06, 0.08); },
+    bad:     () => { tone(311.13, 0.12, 'triangle', 0.05); tone(246.94, 0.16, 'triangle', 0.05, 0.09); }
   };
   return {
     play(name) {
@@ -6404,6 +6409,7 @@ function bindQcmShort(rootEl) {
         if (txt) txt.textContent = good === total
           ? `Sans faute — ${good}/${total} ! Tu maîtrises cette partie.`
           : `${good}/${total} bonnes réponses — relis les explications puis rejoue les points manqués.`;
+        if (good === total) { try { if (window.ARVX_SND) ARVX_SND.play('chime'); } catch (e0) {} } /* ✅ v10.10 — sans faute : carillon */
       }
     };
     items.forEach((item) => {
@@ -6420,6 +6426,8 @@ function bindQcmShort(rootEl) {
             else o.classList.add('dim');
           });
           item.querySelector('.qcmz-why')?.classList.add('show');
+          /* ✅ v10.10 — feedback sonore doux : bonne réponse → montée, erreur → descente */
+          try { if (window.ARVX_SND) ARVX_SND.play(pick === answer ? 'good' : 'bad'); } catch (e0) {}
           wrap.dataset.done = String(Number(wrap.dataset.done || 0) + 1);
           if (pick === answer) wrap.dataset.good = String(Number(wrap.dataset.good || 0) + 1);
           update();
@@ -8643,6 +8651,8 @@ function acAnalysisTick() {
   acAnalysisPaint();
 }
 function acAnalysisBegin() {
+  /* ✅ v10.10 — son doux de démarrage : l'analyse a bien commencé */
+  try { if (window.ARVX_SND) ARVX_SND.play('start'); } catch (e) {}
   acJob.startedAt = Date.now();
   if (acAnalysisTimer) clearInterval(acAnalysisTimer);
   acAnalysisTimer = setInterval(acAnalysisTick, 500);
@@ -8676,6 +8686,33 @@ function acAnalysisMarkAllDone() {
   }
   requestAnimationFrame(frame);
 }
+/* ✅ v10.10 — ANIMATION DE SUCCÈS (demande propriétaire : « le résumé a été
+   terminé avec succès → une toute petite animation comme succès que c'est
+   bon, puis l'ouverture de la section directement, avec les sons ») :
+   coche verte qui pulse + carillon doux — la section s'ouvre ensuite seule. */
+function showAcSuccess() {
+  try { if (window.ARVX_SND) ARVX_SND.play('success'); } catch (e0) {}
+  if (!document.getElementById('acSuccStyle')) {
+    const s = document.createElement('style');
+    s.id = 'acSuccStyle';
+    s.textContent = '.ac-success-burst{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;background:rgba(16,163,95,0.10);z-index:3;animation:acSuccIn .35s ease both;border-radius:16px}'
+      + '.ac-success-burst .ac-succ-ico{width:58px;height:58px;border-radius:50%;display:flex;align-items:center;justify-content:center;background:#10a35f;color:#fff;font-size:26px;animation:acSuccPulse 1s cubic-bezier(.34,1.56,.64,1) .05s both}'
+      + '.ac-success-burst .ac-succ-txt{font-weight:800;color:#0b7a4d;background:rgba(255,255,255,0.94);border-radius:999px;padding:9px 18px;text-align:center;font-size:15px;box-shadow:0 4px 14px rgba(0,0,0,0.18)}'
+      + '@keyframes acSuccIn{from{opacity:0;transform:scale(.92)}to{opacity:1;transform:scale(1)}}'
+      + '@keyframes acSuccPulse{0%{transform:scale(.35);opacity:0}60%{transform:scale(1.08);opacity:1}100%{transform:scale(1);opacity:1}}';
+    document.head.appendChild(s);
+  }
+  const body = document.getElementById('acBody');
+  if (!body) return;
+  if (getComputedStyle(body).position === 'static') body.style.position = 'relative';
+  const old = body.querySelector('.ac-success-burst'); if (old) old.remove();
+  const d = document.createElement('div');
+  d.className = 'ac-success-burst';
+  d.setAttribute('role', 'status');
+  d.innerHTML = '<span class="ac-succ-ico"><i class="fas fa-check"></i></span><span class="ac-succ-txt">Résumé terminé avec succès — ouverture…</span>';
+  body.appendChild(d);
+}
+
 function acAnalysisStop() {
   if (acAnalysisTimer) { clearInterval(acAnalysisTimer); acAnalysisTimer = null; }
 }
@@ -9603,30 +9640,40 @@ function openAddCourseModal(context) {
 
     try {
       let result;
-      /* ✅ v8.82 — UNE retente AUTOMATIQUE sur panne IA passagère (503 :
-         « IA indisponible » alors qu'elle revient quelques secondes plus
-         tard). Sécurisé : ces erreurs arrivent AVANT toute écriture —
-         aucun risque de section en double, aucun crédit consommé. */
       const submitOnce = () => (isSectionCtx
         ? callApi('createSection', { subject: submitCtx.subject, chapterId: submitCtx.chapterId, rawInput }, 1, false, { keepalive: true })
         : callApi('autoAddSection', { rawInput }, 1, false, { keepalive: true }));
-      result = await submitOnce().catch(async (firstErr) => {
-        const st = firstErr && firstErr.status;
-        const retryable = st === 503 || st === 502 || (!st && firstErr && firstErr.code !== 'NETWORK_ERROR'
-          && firstErr.code !== 'FREE_SECTION_LIMIT' && firstErr.code !== 'NOT_COURSE' && firstErr.code !== 'SUBJECT_UNKNOWN');
-        if (!retryable) throw firstErr;
-        try { acJobStep(Math.max(acJob.pct || 0, 45), 'Panne passagère — relance automatique…'); } catch (e0) {}
-        try { showToast('Panne passagère — relance automatique en cours…', 'info', 4200); } catch (e0) {}
-        await new Promise((r) => setTimeout(r, 2800));
-        return submitOnce();
-      });
+      /* ✅ v10.10 — JUSQU'À 2 relances AUTOMATIQUES sur panne IA passagère
+         (502/503/429 : l'IA revient en quelques secondes). Demande du
+         propriétaire : « lorsqu'il commence, il doit finir totalement le
+         résumé » — une analyse commencée est toujours LIVRÉE. Sécurisé :
+         ces erreurs arrivent AVANT toute écriture — aucun risque de section
+         en double, aucun crédit consommé. */
+      let submitted = false;
+      for (let attempt = 0; attempt < 3 && !submitted; attempt++) {
+        try {
+          result = await submitOnce();
+          submitted = true;
+        } catch (err1) {
+          const st = err1 && err1.status;
+          const retryable = st === 503 || st === 502 || st === 429 || (!st && err1 && err1.code !== 'NETWORK_ERROR'
+            && err1.code !== 'FREE_SECTION_LIMIT' && err1.code !== 'NOT_COURSE' && err1.code !== 'SUBJECT_UNKNOWN');
+          if (!retryable || attempt === 2) throw err1;
+          try { acJobStep(Math.max(acJob.pct || 0, 45), 'Panne passagère — relance automatique…'); } catch (e0) {}
+          try { showToast('Panne passagère — relance automatique en cours…', 'info', 4200); } catch (e0) {}
+          try { if (window.ARVX_SND) ARVX_SND.play('tick'); } catch (e0) {}
+          await new Promise((r) => setTimeout(r, 2800 + attempt * 1600));
+        }
+      }
+      if (!submitted) throw new Error('analyse échouée');
       acAnalysisMarkAllDone();
       acAnalysisStop();
       acJobStop();
+      try { showAcSuccess(); } catch (eS) {} /* ✅ v10.10 — animation succès + carillon */
       /* ✅ v8.89 — on laisse la barre TERMINER son glissement jusqu'à 100 %
          et l'élève VOIT la fin (les étapes cochées) avant le déverrouillage
          — plus de « 40 % affiché puis le résumé surgit » */
-      await new Promise((r) => setTimeout(r, 850));
+      await new Promise((r) => setTimeout(r, 1500)); /* ✅ v10.10 — l'élève VOIT l'animation de succès et entend le carillon avant l'ouverture */
       // ⚡ v8.73a — le compteur de résumés suit la consommation : en mode
       // crédits le serveur renvoie creditRemaining (1 résumé complet = analyse
       // + questionnaires + carte mentale = 1 requête).
@@ -9734,11 +9781,12 @@ function offerExistingSection(dup) {
     showToast('Tu as déjà résumé ce cours — le voici', 'info');
   };
   /* même DESIGN que la modale de déconnexion (arvexa-confirm.js) */
+  try { if (window.ARVX_SND) ARVX_SND.play('pop'); } catch (e0) {} /* ✅ v10.10 — petit son doux de doublon */
   if (window.arvexaConfirm) {
     window.arvexaConfirm({
       title: 'Cours déjà résumé',
       icon: '\ud83d\udcd6',
-      message: 'Tu as déjà résumé <strong>&laquo; ' + escapeHtml(dup.title) + ' &raquo;</strong> à l\'identique. On t\'y emmène directement.',
+      message: 'Tu as déjà résumé <strong>&laquo; ' + escapeHtml(dup.title) + ' &raquo;</strong> à l\'identique. C\'est pour ça que rien ne se relance : le résumé existe déjà et <strong>aucun crédit n\'est dépensé</strong>. On t\'y emmène directement.',
       confirmText: 'Voir le cours',
       cancelText: 'Plus tard',
       variant: 'primary',

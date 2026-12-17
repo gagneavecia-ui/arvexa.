@@ -102,7 +102,7 @@ var SUBJECT_INFO = {
   arts:              { label: 'Arts & Musique',     profile: 'general' }
 };
 const MIN_CONTENT_LENGTH = 40;
-const MAX_CONTENT_LENGTH = 30000; // ✅ v10.9 — relevé de 2500 à 30000 caractères (~5 000 mots) après TESTS RÉELS : les modèles (Groq gpt-oss-120b 131k tokens, Gemini ~1M, Mistral 128k) absorbent largement ; les 4 tâches d'analyse tournent en parallèle et tiennent dans le budget Vercel 60 s. Aligné côté client (arv-progress.html).
+const MAX_CONTENT_LENGTH = 4000; // ✅ v10.10 — réduit de 30000 à 4000 caractères (~650 mots) : demande propriétaire « on va le ramener à 4000 pour ne pas consommer trop de token et éviter de tomber en panne » — ~1 100 tokens d'entrée par tâche (au lieu de ~8 800), les fenêtres TPM des modèles gratuits tiennent largement. Aligné côté client (arv-progress.html).
 
 const FREE_SECTION_LIMIT = 0; // ✅ v8.78a — plus de quota gratuit mensuel (demande du propriétaire : « il n'y a plus de recharges gratuites par jour ») — la réserve dédiée « résumés » (5 requêtes offertes à l'inscription + packs Marketplace) prend le relais dès la 1ʳᵉ analyse
 // ✅ v8.48a — Vercel HOBBY = plafond RÉEL 60 s par exécution de fonction
@@ -1473,7 +1473,7 @@ ${rawInput}
   return [
     {
       name: 'explanation',
-      maxTokens: 3800,
+      maxTokens: 2600,
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide, sans commentaire.',
       userPrompt: `Tu es professeur expert, pédagogue et passionné, du collège à l'université. Explique cette section comme à un élève qui découvre, devant ta classe.
 
@@ -1488,8 +1488,8 @@ RÈGLES PÉDAGOGIQUES — STYLE PROF :
 - Utilise au moins une ANALOGIE concrète de la vie quotidienne quand c'est possible.
 - Chaque idée doit être EXPLIQUÉE en français simple. Aucun jargon sans explication.
 - Phrases complètes et rédigées, jamais de listes télégraphiques.
-- Couvre TOUT le contenu de la section (2 à 5 parties selon sa richesse).
-- Chaque partie : keyTerms avec 2 à 4 termes clés expliqués simplement.
+- Couvre TOUT le contenu de la section (2 à 3 parties selon sa richesse).
+- Chaque partie : keyTerms avec 1 à 3 termes clés expliqués simplement.
 
 Format JSON :
 {
@@ -1500,7 +1500,7 @@ Format JSON :
     {
       "partTitle": "Partie 1",
       "mainIdea": "Idée principale",
-      "simpleExplanation": "Explication en français simple (3-6 phrases).",
+      "simpleExplanation": "Explication en français simple (2-4 phrases).",
       "keyTerms": [{"term": "...", "meaning": "..."}],
       "relations": ["relation 1"],
       "example": "Exemple chiffré si présent",
@@ -1515,7 +1515,7 @@ Réponds UNIQUEMENT avec le JSON.`
     },
     {
       name: 'structure',
-      maxTokens: 3500,
+      maxTokens: 2200,
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
       userPrompt: `Extrait la structure scientifique de cette section.
 
@@ -1540,17 +1540,17 @@ Réponds UNIQUEMENT avec le JSON.`
     },
     {
       name: 'questions_a',
-      maxTokens: 2400,
+      maxTokens: 1700,
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
-      userPrompt: `Génère 5 à 13 questions de NOTIONS DE BASE sur cette section (définitions, concepts, faits essentiels).
+      userPrompt: `Génère 4 à 7 questions de NOTIONS DE BASE sur cette section (définitions, concepts, faits essentiels).
 
 $${baseContext}
 
 $${PERIMETER_RULES}
 
 RÈGLES :
-- Entre 5 et 13 questions, réponses rédigées (1 à 2 phrases), jamais un mot isolé.
-- mustHave : 2 à 3 éléments indispensables pour une réponse complète.
+- Entre 3 et 7 questions, réponses rédigées (1 à 2 phrases), jamais un mot isolé.
+- mustHave : 1 à 2 éléments indispensables pour une réponse complète.
 
 Format JSON :
 {
@@ -1563,18 +1563,18 @@ Réponds UNIQUEMENT avec le JSON.`
     },
     {
       name: 'questions_b',
-      maxTokens: 2400,
+      maxTokens: 1700,
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
-      userPrompt: `Génère 5 à 13 questions AVANCÉES sur cette section (application, analyse, raisonnement, explication d'exemples).
+      userPrompt: `Génère 3 à 6 questions AVANCÉES sur cette section (application, analyse, raisonnement, explication d'exemples).
 
 $${baseContext}
 
 $${PERIMETER_RULES}
 
 RÈGLES :
-- Entre 5 et 13 questions, réponses rédigées (1 à 2 phrases), jamais un mot isolé.
+- Entre 3 et 7 questions, réponses rédigées (1 à 2 phrases), jamais un mot isolé.
 - Types variés : application, analyse, raisonnement, calcul si la matière s'y prête.
-- mustHave : 2 à 3 éléments indispensables.
+- mustHave : 1 à 2 éléments indispensables.
 
 Format JSON :
 {
@@ -1599,7 +1599,7 @@ ${rawInput}
   return [
     {
       name: 'explanation',
-      maxTokens: 3800,
+      maxTokens: 2600,
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide, sans commentaire.',
       userPrompt: `Tu es professeur de SVT, pédagogue et passionné. Explique cette section comme à un élève qui découvre, devant ta classe.
 
@@ -1614,7 +1614,7 @@ RÈGLES SVT :
 - Explique les RELATIONS (organe A → organe B) en disant POURQUOI.
 - Utilise des termes biologiques précis MAIS explique-les.
 - Utilise au moins une analogie concrète quand c'est possible.
-- Couvre TOUT le contenu de la section (2 à 5 parties).
+- Couvre TOUT le contenu de la section (2 à 3 parties).
 
 Format JSON :
 {
@@ -1644,7 +1644,7 @@ Réponds UNIQUEMENT avec le JSON.`
     },
     {
       name: 'structure',
-      maxTokens: 3000,
+      maxTokens: 2200,
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
       userPrompt: `Structure cette section de SVT.
 
@@ -1667,17 +1667,17 @@ Réponds UNIQUEMENT avec le JSON.`
     },
     {
       name: 'questions_a',
-      maxTokens: 2400,
+      maxTokens: 1700,
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
-      userPrompt: `Génère 5 à 13 questions de NOTIONS DE BASE sur cette section (définitions, concepts, faits essentiels).
+      userPrompt: `Génère 4 à 7 questions de NOTIONS DE BASE sur cette section (définitions, concepts, faits essentiels).
 
 $${baseContext}
 
 $${PERIMETER_RULES}
 
 RÈGLES :
-- Entre 5 et 13 questions, réponses rédigées (1 à 2 phrases), jamais un mot isolé.
-- mustHave : 2 à 3 éléments indispensables pour une réponse complète.
+- Entre 3 et 7 questions, réponses rédigées (1 à 2 phrases), jamais un mot isolé.
+- mustHave : 1 à 2 éléments indispensables pour une réponse complète.
 
 Format JSON :
 {
@@ -1690,18 +1690,18 @@ Réponds UNIQUEMENT avec le JSON.`
     },
     {
       name: 'questions_b',
-      maxTokens: 2400,
+      maxTokens: 1700,
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
-      userPrompt: `Génère 5 à 13 questions AVANCÉES sur cette section (application, analyse, raisonnement, explication d'exemples).
+      userPrompt: `Génère 3 à 6 questions AVANCÉES sur cette section (application, analyse, raisonnement, explication d'exemples).
 
 $${baseContext}
 
 $${PERIMETER_RULES}
 
 RÈGLES :
-- Entre 5 et 13 questions, réponses rédigées (1 à 2 phrases), jamais un mot isolé.
+- Entre 3 et 7 questions, réponses rédigées (1 à 2 phrases), jamais un mot isolé.
 - Types variés : application, analyse, raisonnement, calcul si la matière s'y prête.
-- mustHave : 2 à 3 éléments indispensables.
+- mustHave : 1 à 2 éléments indispensables.
 
 Format JSON :
 {
@@ -1726,7 +1726,7 @@ ${rawInput}
   return [
     {
       name: 'explanation',
-      maxTokens: 3800,
+      maxTokens: 2600,
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide, sans commentaire.',
       userPrompt: `Tu es professeur de philosophie. Explique cette section COMME SI L'ÉLÈVE N'Y CONNAISSAIT RIEN.
 
@@ -1764,7 +1764,7 @@ Réponds UNIQUEMENT avec le JSON.`
     },
     {
       name: 'structure',
-      maxTokens: 3000,
+      maxTokens: 2200,
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
       userPrompt: `Structure cette section de philosophie.
 
@@ -1785,17 +1785,17 @@ Réponds UNIQUEMENT avec le JSON.`
     },
     {
       name: 'questions_a',
-      maxTokens: 2400,
+      maxTokens: 1700,
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
-      userPrompt: `Génère 5 à 13 questions de NOTIONS DE BASE sur cette section (définitions, concepts, faits essentiels).
+      userPrompt: `Génère 4 à 7 questions de NOTIONS DE BASE sur cette section (définitions, concepts, faits essentiels).
 
 $${baseContext}
 
 $${PERIMETER_RULES}
 
 RÈGLES :
-- Entre 5 et 13 questions, réponses rédigées (1 à 2 phrases), jamais un mot isolé.
-- mustHave : 2 à 3 éléments indispensables pour une réponse complète.
+- Entre 3 et 7 questions, réponses rédigées (1 à 2 phrases), jamais un mot isolé.
+- mustHave : 1 à 2 éléments indispensables pour une réponse complète.
 
 Format JSON :
 {
@@ -1808,18 +1808,18 @@ Réponds UNIQUEMENT avec le JSON.`
     },
     {
       name: 'questions_b',
-      maxTokens: 2400,
+      maxTokens: 1700,
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
-      userPrompt: `Génère 5 à 13 questions AVANCÉES sur cette section (application, analyse, raisonnement, explication d'exemples).
+      userPrompt: `Génère 3 à 6 questions AVANCÉES sur cette section (application, analyse, raisonnement, explication d'exemples).
 
 $${baseContext}
 
 $${PERIMETER_RULES}
 
 RÈGLES :
-- Entre 5 et 13 questions, réponses rédigées (1 à 2 phrases), jamais un mot isolé.
+- Entre 3 et 7 questions, réponses rédigées (1 à 2 phrases), jamais un mot isolé.
 - Types variés : application, analyse, raisonnement, calcul si la matière s'y prête.
-- mustHave : 2 à 3 éléments indispensables.
+- mustHave : 1 à 2 éléments indispensables.
 
 Format JSON :
 {
@@ -1844,7 +1844,7 @@ ${rawInput}
   return [
     {
       name: 'explanation',
-      maxTokens: 3800,
+      maxTokens: 2600,
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
       userPrompt: `Tu es professeur d'histoire-géographie. Présente cette section CLAIREMENT, comme devant ta classe.
 
@@ -1872,7 +1872,7 @@ Réponds UNIQUEMENT avec le JSON.`
     },
     {
       name: 'structure',
-      maxTokens: 2500,
+      maxTokens: 2200,
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
       userPrompt: `Structure cette section d'histoire-géo.
 
@@ -1894,17 +1894,17 @@ Réponds UNIQUEMENT avec le JSON.`
     },
     {
       name: 'questions_a',
-      maxTokens: 2400,
+      maxTokens: 1700,
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
-      userPrompt: `Génère 5 à 13 questions de NOTIONS DE BASE sur cette section (définitions, concepts, faits essentiels).
+      userPrompt: `Génère 4 à 7 questions de NOTIONS DE BASE sur cette section (définitions, concepts, faits essentiels).
 
 $${baseContext}
 
 $${PERIMETER_RULES}
 
 RÈGLES :
-- Entre 5 et 13 questions, réponses rédigées (1 à 2 phrases), jamais un mot isolé.
-- mustHave : 2 à 3 éléments indispensables pour une réponse complète.
+- Entre 3 et 7 questions, réponses rédigées (1 à 2 phrases), jamais un mot isolé.
+- mustHave : 1 à 2 éléments indispensables pour une réponse complète.
 
 Format JSON :
 {
@@ -1917,18 +1917,18 @@ Réponds UNIQUEMENT avec le JSON.`
     },
     {
       name: 'questions_b',
-      maxTokens: 2400,
+      maxTokens: 1700,
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
-      userPrompt: `Génère 5 à 13 questions AVANCÉES sur cette section (application, analyse, raisonnement, explication d'exemples).
+      userPrompt: `Génère 3 à 6 questions AVANCÉES sur cette section (application, analyse, raisonnement, explication d'exemples).
 
 $${baseContext}
 
 $${PERIMETER_RULES}
 
 RÈGLES :
-- Entre 5 et 13 questions, réponses rédigées (1 à 2 phrases), jamais un mot isolé.
+- Entre 3 et 7 questions, réponses rédigées (1 à 2 phrases), jamais un mot isolé.
 - Types variés : application, analyse, raisonnement, calcul si la matière s'y prête.
-- mustHave : 2 à 3 éléments indispensables.
+- mustHave : 1 à 2 éléments indispensables.
 
 Format JSON :
 {
@@ -1953,7 +1953,7 @@ ${rawInput}
   return [
     {
       name: 'explanation',
-      maxTokens: 3800,
+      maxTokens: 2600,
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
       userPrompt: `Tu es professeur de français. Explique cette section clairement.
 
@@ -1988,7 +1988,7 @@ Réponds UNIQUEMENT avec le JSON.`
     },
     {
       name: 'structure',
-      maxTokens: 2500,
+      maxTokens: 2200,
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
       userPrompt: `Structure cette section de français.
 
@@ -2009,17 +2009,17 @@ Réponds UNIQUEMENT avec le JSON.`
     },
     {
       name: 'questions_a',
-      maxTokens: 2400,
+      maxTokens: 1700,
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
-      userPrompt: `Génère 5 à 13 questions de NOTIONS DE BASE sur cette section (définitions, concepts, faits essentiels).
+      userPrompt: `Génère 4 à 7 questions de NOTIONS DE BASE sur cette section (définitions, concepts, faits essentiels).
 
 $${baseContext}
 
 $${PERIMETER_RULES}
 
 RÈGLES :
-- Entre 5 et 13 questions, réponses rédigées (1 à 2 phrases), jamais un mot isolé.
-- mustHave : 2 à 3 éléments indispensables pour une réponse complète.
+- Entre 3 et 7 questions, réponses rédigées (1 à 2 phrases), jamais un mot isolé.
+- mustHave : 1 à 2 éléments indispensables pour une réponse complète.
 
 Format JSON :
 {
@@ -2032,18 +2032,18 @@ Réponds UNIQUEMENT avec le JSON.`
     },
     {
       name: 'questions_b',
-      maxTokens: 2400,
+      maxTokens: 1700,
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
-      userPrompt: `Génère 5 à 13 questions AVANCÉES sur cette section (application, analyse, raisonnement, explication d'exemples).
+      userPrompt: `Génère 3 à 6 questions AVANCÉES sur cette section (application, analyse, raisonnement, explication d'exemples).
 
 $${baseContext}
 
 $${PERIMETER_RULES}
 
 RÈGLES :
-- Entre 5 et 13 questions, réponses rédigées (1 à 2 phrases), jamais un mot isolé.
+- Entre 3 et 7 questions, réponses rédigées (1 à 2 phrases), jamais un mot isolé.
 - Types variés : application, analyse, raisonnement, calcul si la matière s'y prête.
-- mustHave : 2 à 3 éléments indispensables.
+- mustHave : 1 à 2 éléments indispensables.
 
 Format JSON :
 {
@@ -2068,7 +2068,7 @@ ${rawInput}
   return [
     {
       name: 'explanation',
-      maxTokens: 3800,
+      maxTokens: 2600,
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
       userPrompt: `Tu es professeur de LANGUE VIVANTE (${subjectLabel}) pour des FRANCOPHONES DÉBUTANTS.
 
@@ -2106,7 +2106,7 @@ Réponds UNIQUEMENT avec le JSON.`
     },
     {
       name: 'structure',
-      maxTokens: 3000,
+      maxTokens: 2200,
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
       userPrompt: `Structure cette section d'anglais.
 
@@ -2127,17 +2127,17 @@ Réponds UNIQUEMENT avec le JSON.`
     },
     {
       name: 'questions_a',
-      maxTokens: 2400,
+      maxTokens: 1700,
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
-      userPrompt: `Génère 5 à 13 questions de NOTIONS DE BASE sur cette section (définitions, concepts, faits essentiels).
+      userPrompt: `Génère 4 à 7 questions de NOTIONS DE BASE sur cette section (définitions, concepts, faits essentiels).
 
 $${baseContext}
 
 $${PERIMETER_RULES}
 
 RÈGLES :
-- Entre 5 et 13 questions, réponses rédigées (1 à 2 phrases), jamais un mot isolé.
-- mustHave : 2 à 3 éléments indispensables pour une réponse complète.
+- Entre 3 et 7 questions, réponses rédigées (1 à 2 phrases), jamais un mot isolé.
+- mustHave : 1 à 2 éléments indispensables pour une réponse complète.
 
 Format JSON :
 {
@@ -2150,18 +2150,18 @@ Réponds UNIQUEMENT avec le JSON.`
     },
     {
       name: 'questions_b',
-      maxTokens: 2400,
+      maxTokens: 1700,
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
-      userPrompt: `Génère 5 à 13 questions AVANCÉES sur cette section (application, analyse, raisonnement, explication d'exemples).
+      userPrompt: `Génère 3 à 6 questions AVANCÉES sur cette section (application, analyse, raisonnement, explication d'exemples).
 
 $${baseContext}
 
 $${PERIMETER_RULES}
 
 RÈGLES :
-- Entre 5 et 13 questions, réponses rédigées (1 à 2 phrases), jamais un mot isolé.
+- Entre 3 et 7 questions, réponses rédigées (1 à 2 phrases), jamais un mot isolé.
 - Types variés : application, analyse, raisonnement, calcul si la matière s'y prête.
-- mustHave : 2 à 3 éléments indispensables.
+- mustHave : 1 à 2 éléments indispensables.
 
 Format JSON :
 {
@@ -2189,7 +2189,7 @@ ${rawInput}
   return [
     {
       name: 'explanation',
-      maxTokens: 3800,
+      maxTokens: 2600,
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
       userPrompt: `Tu es professeur d'informatique, pédagogue. Explique cette section comme à un élève qui découvre, devant ta classe.
 
@@ -2213,7 +2213,7 @@ Format JSON :
     {
       "partTitle": "Partie 1",
       "mainIdea": "Idée principale",
-      "simpleExplanation": "Explication en français simple (3-6 phrases).",
+      "simpleExplanation": "Explication en français simple (2-4 phrases).",
       "keyTerms": [{"term": "...", "meaning": "..."}],
       "example": "Extrait de code ou d'algorithme avec son explication",
       "toRemember": "Ce qu'il faut retenir"
@@ -2227,7 +2227,7 @@ Réponds UNIQUEMENT avec le JSON.`
     },
     {
       name: 'structure',
-      maxTokens: 2500,
+      maxTokens: 2200,
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
       userPrompt: `Extrait la structure informatique de cette section.
 
@@ -2249,17 +2249,17 @@ Réponds UNIQUEMENT avec le JSON.`
     },
     {
       name: 'questions_a',
-      maxTokens: 2400,
+      maxTokens: 1700,
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
-      userPrompt: `Génère 5 à 13 questions de NOTIONS DE BASE sur cette section (définitions, concepts, faits essentiels).
+      userPrompt: `Génère 4 à 7 questions de NOTIONS DE BASE sur cette section (définitions, concepts, faits essentiels).
 
 $${baseContext}
 
 $${PERIMETER_RULES}
 
 RÈGLES :
-- Entre 5 et 13 questions, réponses rédigées (1 à 2 phrases), jamais un mot isolé.
-- mustHave : 2 à 3 éléments indispensables pour une réponse complète.
+- Entre 3 et 7 questions, réponses rédigées (1 à 2 phrases), jamais un mot isolé.
+- mustHave : 1 à 2 éléments indispensables pour une réponse complète.
 
 Format JSON :
 {
@@ -2272,16 +2272,16 @@ Réponds UNIQUEMENT avec le JSON.`
     },
     {
       name: 'questions_b',
-      maxTokens: 2400,
+      maxTokens: 1700,
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
-      userPrompt: `Génère 5 à 13 questions AVANCÉES sur cette section (application, analyse, raisonnement, comportement d'un programme ou d'un algorithme).
+      userPrompt: `Génère 3 à 6 questions AVANCÉES sur cette section (application, analyse, raisonnement, comportement d'un programme ou d'un algorithme).
 
 $${baseContext}
 
 $${PERIMETER_RULES}
 
 RÈGLES :
-- Entre 5 et 13 questions, réponses rédigées (1 à 2 phrases), jamais un mot isolé.
+- Entre 3 et 7 questions, réponses rédigées (1 à 2 phrases), jamais un mot isolé.
 - Types variés : que fait ce code, trouve l'erreur, complète l'algorithme, compare deux solutions.
 
 Format JSON :
@@ -2307,7 +2307,7 @@ ${rawInput}
   return [
     {
       name: 'explanation',
-      maxTokens: 3800,
+      maxTokens: 2600,
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
       userPrompt: `Tu es professeur de filière technologique (${subjectLabel}) : mécanique, électronique, énergie, génie civil, procédés… Explique cette section comme à un élève qui découvre.
 
@@ -2332,7 +2332,7 @@ Format JSON :
     {
       "partTitle": "Partie 1",
       "mainIdea": "Idée principale",
-      "simpleExplanation": "Explication en français simple (3-6 phrases).",
+      "simpleExplanation": "Explication en français simple (2-4 phrases).",
       "keyTerms": [{"term": "...", "meaning": "..."}],
       "relations": ["relation entre composants ou grandeurs"],
       "example": "Application concrète dans la filière",
@@ -2347,7 +2347,7 @@ Réponds UNIQUEMENT avec le JSON.`
     },
     {
       name: 'structure',
-      maxTokens: 2800,
+      maxTokens: 2200,
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
       userPrompt: `Extrait la structure technique de cette section de ${subjectLabel}.
 
@@ -2369,17 +2369,17 @@ Réponds UNIQUEMENT avec le JSON.`
     },
     {
       name: 'questions_a',
-      maxTokens: 2400,
+      maxTokens: 1700,
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
-      userPrompt: `Génère 5 à 13 questions de NOTIONS DE BASE sur cette section (fonctions des composants, définitions techniques, faits essentiels).
+      userPrompt: `Génère 4 à 7 questions de NOTIONS DE BASE sur cette section (fonctions des composants, définitions techniques, faits essentiels).
 
 $${baseContext}
 
 $${PERIMETER_RULES}
 
 RÈGLES :
-- Entre 5 et 13 questions, réponses rédigées (1 à 2 phrases), jamais un mot isolé.
-- mustHave : 2 à 3 éléments indispensables pour une réponse complète.
+- Entre 3 et 7 questions, réponses rédigées (1 à 2 phrases), jamais un mot isolé.
+- mustHave : 1 à 2 éléments indispensables pour une réponse complète.
 
 Format JSON :
 {
@@ -2392,17 +2392,17 @@ Réponds UNIQUEMENT avec le JSON.`
     },
     {
       name: 'questions_b',
-      maxTokens: 2400,
+      maxTokens: 1700,
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
-      userPrompt: `Génère 5 à 13 questions AVANCÉES sur cette section (analyse d'un système, calcul technique si la leçon s'y prête, diagnostic d'une panne, choix d'un composant).
+      userPrompt: `Génère 3 à 6 questions AVANCÉES sur cette section (analyse d'un système, calcul technique si la leçon s'y prête, diagnostic d'une panne, choix d'un composant).
 
 $${baseContext}
 
 $${PERIMETER_RULES}
 
 RÈGLES :
-- Entre 5 et 13 questions, réponses rédigées (1 à 2 phrases), jamais un mot isolé.
-- mustHave : 2 à 3 éléments indispensables.
+- Entre 3 et 7 questions, réponses rédigées (1 à 2 phrases), jamais un mot isolé.
+- mustHave : 1 à 2 éléments indispensables.
 
 Format JSON :
 {
@@ -2427,7 +2427,7 @@ ${rawInput}
   return [
     {
       name: 'explanation',
-      maxTokens: 3800,
+      maxTokens: 2600,
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
       userPrompt: `Tu es professeur d'économie et de gestion (${subjectLabel}) : économie, comptabilité, droit, commerce, marketing. Explique cette section comme à un élève qui découvre.
 
@@ -2451,7 +2451,7 @@ Format JSON :
     {
       "partTitle": "Partie 1",
       "mainIdea": "Idée principale",
-      "simpleExplanation": "Explication en français simple (3-6 phrases).",
+      "simpleExplanation": "Explication en français simple (2-4 phrases).",
       "keyTerms": [{"term": "...", "meaning": "..."}],
       "example": "Exemple chiffré ou situation d'entreprise",
       "toRemember": "Ce qu'il faut retenir"
@@ -2465,7 +2465,7 @@ Réponds UNIQUEMENT avec le JSON.`
     },
     {
       name: 'structure',
-      maxTokens: 2500,
+      maxTokens: 2200,
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
       userPrompt: `Extrait la structure économique/gestion de cette section.
 
@@ -2487,17 +2487,17 @@ Réponds UNIQUEMENT avec le JSON.`
     },
     {
       name: 'questions_a',
-      maxTokens: 2400,
+      maxTokens: 1700,
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
-      userPrompt: `Génère 5 à 13 questions de NOTIONS DE BASE sur cette section (définitions, acteurs, faits essentiels).
+      userPrompt: `Génère 4 à 7 questions de NOTIONS DE BASE sur cette section (définitions, acteurs, faits essentiels).
 
 $${baseContext}
 
 $${PERIMETER_RULES}
 
 RÈGLES :
-- Entre 5 et 13 questions, réponses rédigées (1 à 2 phrases), jamais un mot isolé.
-- mustHave : 2 à 3 éléments indispensables pour une réponse complète.
+- Entre 3 et 7 questions, réponses rédigées (1 à 2 phrases), jamais un mot isolé.
+- mustHave : 1 à 2 éléments indispensables pour une réponse complète.
 
 Format JSON :
 {
@@ -2510,17 +2510,17 @@ Réponds UNIQUEMENT avec le JSON.`
     },
     {
       name: 'questions_b',
-      maxTokens: 2400,
+      maxTokens: 1700,
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
-      userPrompt: `Génère 5 à 13 questions AVANCÉES sur cette section (application à une situation d'entreprise, interprétation d'un mécanisme, calcul commercial, analyse de cas).
+      userPrompt: `Génère 3 à 6 questions AVANCÉES sur cette section (application à une situation d'entreprise, interprétation d'un mécanisme, calcul commercial, analyse de cas).
 
 $${baseContext}
 
 $${PERIMETER_RULES}
 
 RÈGLES :
-- Entre 5 et 13 questions, réponses rédigées (1 à 2 phrases), jamais un mot isolé.
-- mustHave : 2 à 3 éléments indispensables.
+- Entre 3 et 7 questions, réponses rédigées (1 à 2 phrases), jamais un mot isolé.
+- mustHave : 1 à 2 éléments indispensables.
 
 Format JSON :
 {
@@ -2545,7 +2545,7 @@ ${rawInput}
   return [
     {
       name: 'explanation',
-      maxTokens: 3800,
+      maxTokens: 2600,
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
       userPrompt: `Tu es professeur universel et pédagogue. Cette section appartient à une discipline que tu dois d'abord IDENTIFIER précisément (éducation civique, arts, musique, ou toute autre matière du monde), puis expliquer selon les conventions de CETTE discipline et uniquement d'elle.
 
@@ -2568,7 +2568,7 @@ Format JSON :
     {
       "partTitle": "Partie 1",
       "mainIdea": "Idée principale",
-      "simpleExplanation": "Explication en français simple (3-6 phrases).",
+      "simpleExplanation": "Explication en français simple (2-4 phrases).",
       "keyTerms": [{"term": "...", "meaning": "..."}],
       "example": "Exemple propre à la discipline",
       "toRemember": "Ce qu'il faut retenir"
@@ -2582,7 +2582,7 @@ Réponds UNIQUEMENT avec le JSON.`
     },
     {
       name: 'structure',
-      maxTokens: 2500,
+      maxTokens: 2200,
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
       userPrompt: `Structure cette section de ${subjectLabel} selon les conventions de sa discipline.
 
@@ -2604,17 +2604,17 @@ Réponds UNIQUEMENT avec le JSON.`
     },
     {
       name: 'questions_a',
-      maxTokens: 2400,
+      maxTokens: 1700,
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
-      userPrompt: `Génère 5 à 13 questions de NOTIONS DE BASE sur cette section (définitions, notions, faits essentiels de sa discipline).
+      userPrompt: `Génère 4 à 7 questions de NOTIONS DE BASE sur cette section (définitions, notions, faits essentiels de sa discipline).
 
 $${baseContext}
 
 $${PERIMETER_RULES}
 
 RÈGLES :
-- Entre 5 et 13 questions, réponses rédigées (1 à 2 phrases), jamais un mot isolé.
-- mustHave : 2 à 3 éléments indispensables pour une réponse complète.
+- Entre 3 et 7 questions, réponses rédigées (1 à 2 phrases), jamais un mot isolé.
+- mustHave : 1 à 2 éléments indispensables pour une réponse complète.
 
 Format JSON :
 {
@@ -2627,17 +2627,17 @@ Réponds UNIQUEMENT avec le JSON.`
     },
     {
       name: 'questions_b',
-      maxTokens: 2400,
+      maxTokens: 1700,
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
-      userPrompt: `Génère 5 à 13 questions AVANCÉES sur cette section (application, analyse, raisonnement dans le respect de la discipline identifiée).
+      userPrompt: `Génère 3 à 6 questions AVANCÉES sur cette section (application, analyse, raisonnement dans le respect de la discipline identifiée).
 
 $${baseContext}
 
 $${PERIMETER_RULES}
 
 RÈGLES :
-- Entre 5 et 13 questions, réponses rédigées (1 à 2 phrases), jamais un mot isolé.
-- mustHave : 2 à 3 éléments indispensables.
+- Entre 3 et 7 questions, réponses rédigées (1 à 2 phrases), jamais un mot isolé.
+- mustHave : 1 à 2 éléments indispensables.
 
 Format JSON :
 {
@@ -2698,11 +2698,12 @@ PÉDAGOGIE « MÊME UN CM2 COMPREND » (obligatoire, sans exception) :
   for (const t of tasks) {
     if (t.name === 'explanation' && t.userPrompt) {
       t.userPrompt += `\n\n${rigor}${PEDAGOGY_CM2}`;
-      // ✅ v10.9 — cours longs (jusqu'à 30000 caractères) : l'explication a
-      // besoin de plus de sortie — 3800 tronquait les leçons denses
-      // (finish_reason length → JSON coupé → relais). 5000 tokens de sortie
-      // tiennent dans le budget 60 s (testé réellement).
-      t.maxTokens = 5000;
+      // ✅ v10.10 — sortie ALLÉGÉE (demande propriétaire : « réduire les
+      // exigences pour ne pas consommer trop de token ») : parties 2-3,
+      // explications 2-4 phrases, keyTerms 1-3 → 3000 tokens de sortie
+      // suffisent largement (entrée plafonnée à 4000 caractères) et le JSON
+      // complet tient dans le budget 60 s — moins de coupures, moins de relais.
+      t.maxTokens = 3000;
     }
   }
   const order = { explanation: 1, questions_a: 2, questions_b: 3, structure: 4 };
@@ -4599,7 +4600,7 @@ async function generateSectionExtras(uid, body) {
   const s = snap.data();
   const analysis = s.analysis || {};
   const title = clampStr(s.title || 'Leçon', 150);
-  const raw = clampStr(s.rawInput || '', 15000); // ✅ v10.9 — suit la nouvelle limite (30000) : la carte/QCM se construisent sur le cœur de la leçon (15k chars suffisent et restent dans le budget temps)
+  const raw = clampStr(s.rawInput || '', 4000); // ✅ v10.10 — suit la nouvelle limite (4000) : la carte/QCM se construisent sur le cœur de la leçon
   if (!raw || raw.length < 40) throw { status: 400, message: 'Le contenu de la section est trop court pour générer des extras.' };
 
   const need = [];

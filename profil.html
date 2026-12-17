@@ -592,70 +592,81 @@
     /* ============================================================
        INFO
        ============================================================ */
+    /* ✅ v10.8 — « Mes informations » en CARTES (grille 2 colonnes,
+       demande du propriétaire : « les éléments que tu as ajouté tu peux
+       les disposer d'une autre manière que horizontalement ») */
     .profile-info {
       padding: 0 20px 18px;
-      display: flex; flex-direction: column;
-      gap: 8px;
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
       animation: fadeInUp 0.8s cubic-bezier(0.25, 1, 0.5, 1) backwards;
       animation-delay: 0.35s;
     }
 
+    /* pleine largeur : en-tête de section + cartes aux valeurs longues */
+    .profile-info > .info-section-head,
+    .profile-info > .info-row.wide,
+    .edit-info > .edit-field.wide,
+    .edit-info > .edit-error,
+    .edit-info > .btn-profile { grid-column: 1 / -1; }
+
     .info-row {
-      display: flex; justify-content: space-between; align-items: center;
-      padding: clamp(12px, 1.5vw, 14px) clamp(14px, 1.8vw, 18px);
-      background: rgba(var(--rgb-soft), 0.02);
-      border-radius: 12px;
-      border: 1px solid rgba(var(--rgb-soft), 0.04);
+      display: flex; flex-direction: column; align-items: flex-start;
+      gap: 5px;
+      padding: 12px 14px 11px;
+      background: rgba(var(--rgb-soft), 0.03);
+      border-radius: 14px;
+      border: 1px solid rgba(var(--rgb-soft), 0.06);
       transition: var(--transition-fast);
-      gap: 10px;
-      flex-wrap: wrap;
       position: relative;
+      overflow: hidden;
     }
 
     .info-row::before {
       content: '';
       position: absolute;
-      left: 0; top: 50%;
-      transform: translateY(-50%);
-      height: 60%;
-      width: 2px;
-      background: linear-gradient(180deg, var(--accent), transparent);
+      left: 0; top: 0; bottom: 0;
+      width: 3px;
+      background: linear-gradient(180deg, var(--accent-bright), var(--accent));
       opacity: 0;
       transition: opacity 0.3s ease;
-      border-radius: 8px;
     }
 
     .info-row:hover {
-      background: rgba(184, 134, 11, 0.04);
-      border-color: rgba(184, 134, 11, 0.15);
+      background: rgba(184, 134, 11, 0.07);
+      border-color: rgba(184, 134, 11, 0.30);
     }
 
     .info-row:hover::before { opacity: 1; }
 
     .info-row .label {
-      font-size: clamp(11px, 1.1vw, 13px);
-      color: var(--text-muted);
-      font-weight: 500;
-      display: flex; align-items: center; gap: 8px;
+      font-size: clamp(10px, 1vw, 11.5px);
+      color: var(--text-dim, var(--text-muted));
+      font-weight: 600;
+      letter-spacing: 0.03em;
+      text-transform: uppercase;
+      display: flex; align-items: center; gap: 6px;
     }
 
     .info-row .label i {
-      font-size: clamp(12px, 1.2vw, 14px);
+      font-size: clamp(11px, 1.1vw, 13px);
       color: var(--accent-bright);
-      width: 18px;
+      width: 15px;
+      text-align: center;
       transition: transform 0.2s ease;
     }
 
-    .info-row:hover .label i {
-      transform: scale(1.1);
-    }
+    .info-row:hover .label i { transform: scale(1.15); }
 
     .info-row .value {
-      font-size: clamp(12px, 1.2vw, 14px);
+      font-size: clamp(13px, 1.4vw, 15.5px);
       color: var(--text-light);
-      font-weight: 600;
-      text-align: right;
-      word-break: break-all;
+      font-weight: 700;
+      text-align: left;
+      word-break: break-word;
+      line-height: 1.35;
+      width: 100%;
     }
 
     .status-badge {
@@ -716,7 +727,7 @@
 
     .info-edit-btn:active { transform: translateY(0) scale(0.97); }
 
-    .edit-field { display: flex; flex-direction: column; gap: 6px; padding: 2px 4px; }
+    .edit-field { display: flex; flex-direction: column; gap: 6px; padding: 0; min-width: 0; }
 
     .edit-field label {
       font-size: clamp(11px, 1.1vw, 12.5px);
@@ -1263,7 +1274,7 @@
 
       .badge-item span { font-size: 9px; }
 
-      .profile-info { padding: 0 16px 14px; gap: 6px; }
+      .profile-info { padding: 0 16px 14px; gap: 8px; }
 
       .info-row { padding: 10px 12px; border-radius: 10px; flex-direction: column; align-items: flex-start; gap: 3px; }
 
@@ -1326,11 +1337,11 @@
 
       .badge-item span { font-size: 8px; }
 
-      .profile-info { padding: 0 12px 12px; gap: 5px; }
+      .profile-info { padding: 0 12px 12px; gap: 6px; grid-template-columns: 1fr; }
 
-      .info-row { padding: 8px 10px; border-radius: 10px; }
+      .info-row { padding: 10px 12px; border-radius: 12px; }
 
-      .info-row .value { font-size: 12px; }
+      .info-row .value { font-size: 13.5px; }
 
       .info-row .label { font-size: 10px; }
 
@@ -1661,7 +1672,6 @@
         <button class="menu-toggle" id="menuToggle" aria-label="Ouvrir le menu">
           <i class="fas fa-bars"></i>
         </button>
-        <a href="index.html" class="back-btn" aria-label="Retour" title="Retour"><i class="fas fa-arrow-left"></i></a>
         <h1 class="page-title"><i class="fas fa-user"></i> Mon profil</h1>
       </div>
       <div class="header-actions">
@@ -1741,7 +1751,7 @@
               <span class="label"><i class="fas fa-id-badge"></i> Nom</span>
               <span class="value" id="userLastNameRow">Chargement...</span>
             </div>
-            <div class="info-row">
+            <div class="info-row wide">
               <span class="label"><i class="fas fa-school"></i> Établissement</span>
               <span class="value" id="userEstablishment">Chargement...</span>
             </div>
@@ -1769,7 +1779,7 @@
               <span class="label"><i class="fas fa-calendar-plus"></i> Membre depuis</span>
               <span class="value" id="userSince">Chargement...</span>
             </div>
-            <div class="info-row">
+            <div class="info-row wide">
               <span class="label"><i class="fas fa-crown"></i> Statut</span>
               <span class="value" id="userStatus">Chargement...</span>
             </div>
@@ -1800,11 +1810,11 @@
               <label for="editClassSelect"><i class="fas fa-graduation-cap"></i> Classe</label>
               <select id="editClassSelect"></select>
             </div>
-            <div class="edit-field" id="editCustomClassField" style="display:none;">
+            <div class="edit-field wide" id="editCustomClassField" style="display:none;">
               <label for="editCustomClass"><i class="fas fa-keyboard"></i> Écris ta classe</label>
               <input type="text" id="editCustomClass" maxlength="80" placeholder="Ex. : CAP coiffure, 2ᵉ année de philosophie…">
             </div>
-            <div class="edit-field" id="editSeriesField" style="display:none;">
+            <div class="edit-field wide" id="editSeriesField" style="display:none;">
               <label for="editSeriesSelect"><i class="fas fa-list-ol"></i> Série (Terminale)</label>
               <select id="editSeriesSelect">
                 <option value="">— Aucune série —</option>
@@ -1822,7 +1832,7 @@
               <label for="editCity"><i class="fas fa-city"></i> Ville</label>
               <input type="text" id="editCity" maxlength="50" placeholder="Ex. : Niamey, Maradi, Zinder…" autocomplete="address-level2">
             </div>
-            <div class="edit-field">
+            <div class="edit-field wide">
               <label for="editBirthDate"><i class="fas fa-birthday-cake"></i> Date de naissance</label>
               <input type="date" id="editBirthDate">
             </div>

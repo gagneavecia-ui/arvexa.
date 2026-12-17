@@ -9236,7 +9236,7 @@ function openAddCourseModal(context) {
           // PDF scanné : pages rendues en images → OCR (kit IA, 10 pages max — v8.39)
           if (!window.ARVX_AI) throw new Error('Service indisponible.');
           acJobStep(10, 'PDF scanné — rendu des pages…');
-          const pages = await window.ARVX_AI.pdfToImages(file, { maxPages: 10, scale: 1.6, onProgress: (p, n) => {
+          const pages = await window.ARVX_AI.pdfToImages(file, { maxPages: 10, scale: 1.8, onProgress: (p, n) => { /* ✅ v10.9 — rendu plus fin des scans manuscrits */
             if (acJob.cancelled) throw Object.assign(new Error('Annulé'), { code: 'AC_CANCELLED' });
             acJobStep(10 + Math.round((p / Math.max(n, 1)) * 20), `Rendu page ${p}/${n}…`);
           } });

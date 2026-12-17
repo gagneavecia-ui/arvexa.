@@ -288,6 +288,7 @@ async function raceVision(parts, maxTok, tried) {
   };
 
   /* 1) Gemini flash-latest — le meilleur lecteur mondial du manuscrit */
+  let geminiPromise = null;
   if (!dead.gemini && process.env.GEMINI_API_KEY) {
     const ctrl = new AbortController();
     const model = RACE_SET.gemini[0];
@@ -303,6 +304,7 @@ async function raceVision(parts, maxTok, tried) {
       if (r.status === 401 || r.status === 403) dead.gemini = true;
       return null;
     })();
+    geminiPromise = p;
     addRacer('gemini', 'gemini:' + model, p, ctrl);
   }
 
@@ -347,9 +349,38 @@ async function raceVision(parts, maxTok, tried) {
 
   if (!racers.length) return null;
 
-  /* Course ! Le premier utile gagne, les autres sont coupés net. */
-  try {
+  /* ✅ v10.9b — GRÂCE GEMINI : la course garde « le premier utile gagne »
+     (vitesse sur l'imprimé), MAIS si le gagnant n'est PAS Gemini et que
+     Gemini est encore en course, on lui laisse 6 s de grâce : si sa
+     transcription est plus DENSE (≥ 15 % de caractères de plus), elle
+     remplace — Gemini lit le manuscrit penché là où les modèles rapides
+     s'égarent (test réel : Groq livrait un texte approximatif en 5 s).
+     Si Gemini échoue ou reste lent → on garde le résultat rapide, zéro
+     régression de temps. */
+  const tryWinner = async () => {
     const winner = await Promise.any(racers);
+    if (!winner || winner.provider.indexOf('gemini/') === 0 || !geminiPromise || dead.gemini) {
+      return winner;
+    }
+    try {
+      const grace = await Promise.race([
+        geminiPromise.catch(() => null),
+        sleep(6000).then(() => null)
+      ]);
+      if (grace && grace.text && grace.provider && grace.provider.indexOf('gemini/') === 0
+          && !looksUseless(grace.text)
+          && grace.text.trim().length >= winner.text.trim().length * 1.15) {
+        diagNote('race', 'gemini-grace', { adopted: true, geminiLen: grace.text.length, fastLen: winner.text.length });
+        return grace;
+      }
+      diagNote('race', 'gemini-grace', { adopted: false });
+    } catch (e) { /* grâce sans effet → winner rapide */ }
+    return winner;
+  };
+
+  /* Course ! Le premier utile gagne (avec grâce Gemini), les autres sont coupés net. */
+  try {
+    const winner = await tryWinner();
     for (const ctrl of ctrls) { try { ctrl.abort(); } catch (_) {} }
     return winner;
   } catch (e) {

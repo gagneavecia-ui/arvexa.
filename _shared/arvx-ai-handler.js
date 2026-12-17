@@ -47,7 +47,7 @@ const RATE_WINDOW_MS = 10 * 60 * 1000;
 const PROVIDER_TIMEOUT_MS = 12000;   /* par modèle en cascade secours */
 const RACE_WINDOW_MS = 13500;        /* fenêtre de la course parallèle */
 const TOTAL_BUDGET_MS = 46000;       /* budget total (fonction maxDuration 60) */
-const RETRY_BACKOFF_MS = 1200;
+const RETRY_BACKOFF_MS = 2500; /* ✅ v10.9c — les vagues 429/503 durent 2-5 s : backoff plus large = retente utile */
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -291,6 +291,11 @@ async function raceVision(parts, maxTok, tried) {
     );
   };
 
+  /* ✅ v10.9c — tried mémorise le DERNIER STATUT par modèle : 429/503/0 =
+     transitoire → le secours RETENTE (la vague de saturation passe en
+     quelques secondes) ; 401/403/404 = définitif → on saute. */
+  const TRIABLE_RETRY = (s) => s === 429 || s === 503 || s === 0;
+
   /* 1) Gemini flash-latest — le meilleur lecteur mondial du manuscrit */
   let geminiPromise = null;
   if (!dead.gemini && process.env.GEMINI_API_KEY) {
@@ -305,6 +310,7 @@ async function raceVision(parts, maxTok, tried) {
       const text = geminiText(r);
       diagNote('race', 'gemini/' + model, r.status === 200 && text && !looksUseless(text) ? { status: 200 } : { status: r.status, empty: r.status === 200 });
       if (r.status === 200 && text && !looksUseless(text)) return { provider: 'gemini/' + model, text };
+      tried['gemini:' + model] = r.status;
       if (r.status === 401 || r.status === 403) dead.gemini = true;
       return null;
     })();
@@ -325,6 +331,7 @@ async function raceVision(parts, maxTok, tried) {
         const text = openAiText(r);
         if (r.status === 200 && text && !looksUseless(text)) return { provider: 'openrouter/' + model.split('/')[1], text };
         diagNote('race', 'openrouter/' + model, { status: r.status, empty: r.status === 200 });
+        tried['openrouter:' + model] = r.status;
         if (r.status === 401 || r.status === 403) dead.openrouter = true;
         return null;
       })();
@@ -345,6 +352,7 @@ async function raceVision(parts, maxTok, tried) {
       const text = openAiText(r);
       if (r.status === 200 && text && !looksUseless(text)) return { provider: 'groq/' + model, text };
       diagNote('race', 'groq/' + model, { status: r.status, empty: r.status === 200 });
+      tried['groq:' + model] = r.status;
       if (r.status === 401 || r.status === 403) dead.groq = true;
       return null;
     })();
@@ -420,7 +428,15 @@ async function generate(mode, v) {
   if (win && left() > 0) { __diag.cur = null; return win; }
 
   /* ── 2) SECOURS SÉQUENTIEL (modèles restants uniquement) ── */
-  const triedModel = (prov, model) => Object.prototype.hasOwnProperty.call(tried, prov + ':' + model);
+  /* ✅ v10.9c — un modèle « essayé » par la course n'est sauté que si son
+     échec était DÉFINITIF ; 429/503/0 (saturation) → RETENTE en secours :
+     gemini-3.8-flash surchargé au moment de la course redevient jouable. */
+  const triedModel = (prov, model) => {
+    const v = tried[prov + ':' + model];
+    if (v === undefined) return false;                 // pas essayé → jouable
+    if (TRIABLE_RETRY(v)) return false;                // transitoire → jouable
+    return true;                                       // échec définitif → sauté
+  };
 
   /* Gemini — gemini-2.0-flash (flash-latest a déjà couru) */
   if (!dead.gemini && process.env.GEMINI_API_KEY && left() > 5000) {

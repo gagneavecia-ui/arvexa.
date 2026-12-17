@@ -91,12 +91,32 @@ const GROQ_VISION = [
    peux pas lire ce manuscrit » ou renvoie une description au lieu de la
    transcription est traité comme UN ÉCHEC → le modèle suivant prend le
    relais. C'était la cause cachée des « extractions ratées » : le texte
-   renvoyé n'était PAS la leçon. */
+   renvoyé n'était PAS la leçon.
+   ✅ v10.9 — DÉTECTION DE REMPLISSAGE (test réel 17/12/2026 : Groq renvoyait
+   une transcription remplie de « ... » répétés acceptés comme valides) : un
+   modèle qui comble son incertitude avec des points de suspension est ÉCHEC. */
 function looksUseless(text) {
   const t = String(text || '').trim();
   if (t.length < 12) return true;
   if (/^(je ne peux|je ne suis pas|impossible de|désolé|désolée|sorry|i can'?t|i cannot|i am unable|as an ai|en tant qu'ia)/i.test(t)) return true;
   if (/(ne peux pas lire|ne peut pas lire|impossible de lire|ne peux pas transcrire|cannot read|can'?t read|unable to read|can'?t transcribe)/i.test(t) && t.length < 260) return true;
+  /* ✅ v10.9 — garbage OCR : points de suspension répétés, lignes de points,
+     lignes identiques en boucle, « … » en série. */
+  const dots = (t.match(/\.{2,}|…/g) || []).length;                 // « ... », « … »
+  if (dots >= 8) return true;
+  const dottedLines = t.split('\n').filter((l) => /^\s*[\.\u2026\s]+\s*$/.test(l)).length;
+  if (dottedLines >= 3) return true;
+  const lines = t.split('\n').map((l) => l.trim()).filter(Boolean);
+  if (lines.length >= 10) {
+    const seen = {};
+    let maxRepeat = 1;
+    for (const l of lines) { seen[l] = (seen[l] || 0) + 1; if (seen[l] > maxRepeat) maxRepeat = seen[l]; }
+    if (maxRepeat >= 6) return true;                                 // la même ligne 6+ fois
+    const wordPerLine = lines.map((l) => l.split(/\s+/).length);
+    const avg = wordPerLine.reduce((a, b) => a + b, 0) / wordPerLine.length;
+    const sparse = wordPerLine.filter((w) => w <= 2).length;         // lignes quasi vides
+    if (avg < 3 && sparse >= lines.length * 0.6) return true;        // page « vide » transite
+  }
   return false;
 }
 
@@ -188,7 +208,7 @@ function partsFor(mode, v) {
     /* ✅ v9.00 — OCR UNIVERSEL : manuscrit OU tapé/imprimé (demande
        propriétaire : « l'extraction, que ça soit écriture humaine ou écriture
        de clavier, tout soit extrait proprement ») */
-    ocr: 'Transcribe FAITHFULLY and COMPLETELY all the text visible in this image — whether HANDWRITTEN (notebook, workbook, whiteboard, homework) OR TYPED/PRINTED (textbook, worksheet, document, PDF page) — word for word, without inventing, without adding, without correcting. Keep the EXACT structure: titles, subtitles, lists, numbering, mathematical formulas, labeled diagrams (describe them in brackets [Diagram: ...]), tables. Do NOT translate, keep the original language. Write NO comment, NO description, NO prefix (no "Here is", no "The text says") — return ONLY the transcribed text. Unreadable word or number → write [illegible].',
+    ocr: 'Transcribe FAITHFULLY and COMPLETELY all the text visible in this image — whether HANDWRITTEN (notebook, workbook, whiteboard, homework) OR TYPED/PRINTED (textbook, worksheet, document, PDF page) — word for word, without inventing, without adding, without correcting. Keep the EXACT structure: titles, subtitles, lists, numbering, mathematical formulas, labeled diagrams (describe them in brackets [Diagram: ...]), tables. Do NOT translate, keep the original language. Write NO comment, NO description, NO prefix (no "Here is", no "The text says") — return ONLY the transcribed text. Unreadable word or number → write [illegible]. STRICT RULES: cover the WHOLE page from the very FIRST line at the top to the VERY LAST line at the bottom — never stop halfway. NEVER fill missing parts with ellipsis ("...", "…") and NEVER output dotted lines or repeated placeholder lines: a line you cannot read → write [illegible] and continue. A transcription full of "..." is a FAILED answer.',
     answer: 'Transcribe FAITHFULLY the answer the student wrote on this photo (exercise, calculation, essay, annotated diagram), word for word, without inventing anything. Keep the structure: calculation lines, sentences, steps. A diagram → describe it briefly in brackets [Diagram: ...]. If you CANNOT read the answer, transcribe NOTHING and reply ONLY with this JSON: {"readable": false, "reason": "precise explanation"} where reason says exactly why, chosen among: blurry photo, low light, bad angle, finger covering the text, text too small, page cut off, glare. Otherwise reply ONLY with {"readable": true, "text": "the transcription"}.',
     ask: v.question || 'What does this image show?',
     json: (v.question || 'Extract the key information from this image.') +
@@ -202,7 +222,7 @@ function partsFor(mode, v) {
     /* ✅ v9.00 — OCR UNIVERSEL : manuscrit OU tapé/imprimé (demande
        propriétaire : « l'extraction, que ça soit écriture humaine ou écriture
        de clavier, tout soit extrait proprement ») */
-    ocr: 'Transcris FIDÈLEMENT et COMPLÈTEMENT tout le texte visible sur cette image — qu\u2019il soit MANUSCRIT (cahier, ardoise, tableau blanc, devoir) OU TAPÉ/IMPRIMÉ (livre, manuel, fiche, document, page PDF) — mot à mot, sans rien inventer, sans rien ajouter, sans rien corriger. Garde la structure EXACTE : titres, sous-titres, listes, numérotations, formules mathématiques, schémas légendés (décris-les entre crochets [Schéma : …]), tableaux. Ne traduis PAS, garde la langue d\u2019origine. N\u2019écris AUCUN commentaire, AUCUNE description, AUCUN préfixe (pas « Voici », pas « Le texte dit ») — renvoie UNIQUEMENT le texte transcrit. Mot ou chiffre illisible → écris [illisible].',
+    ocr: 'Transcris FIDÈLEMENT et COMPLÈTEMENT tout le texte visible sur cette image — qu\u2019il soit MANUSCRIT (cahier, ardoise, tableau blanc, devoir) OU TAPÉ/IMPRIMÉ (livre, manuel, fiche, document, page PDF) — mot à mot, sans rien inventer, sans rien ajouter, sans rien corriger. Garde la structure EXACTE : titres, sous-titres, listes, numérotations, formules mathématiques, schémas légendés (décris-les entre crochets [Schéma : …]), tableaux. Ne traduis PAS, garde la langue d\u2019origine. N\u2019écris AUCUN commentaire, AUCUNE description, AUCUN préfixe (pas « Voici », pas « Le texte dit ») — renvoie UNIQUEMENT le texte transcrit. Mot ou chiffre illisible → écris [illisible]. RÈGLES STRICTES : couvre TOUTE la page depuis la PREMIÈRE ligne en haut jusqu\u2019à la TRÈS DERNIÈRE ligne en bas — ne t\u2019arrête jamais à mi-page. Ne remplis JAMAIS avec des points de suspension (« ... », « … »), ne produis JAMAIS de lignes de points ni de lignes répétées : une ligne illisible → écris [illisible] et continue la transcription. Une transcription remplie de « ... » est une RÉPONSE ÉCHOUÉE.',
     answer: 'Transcris FIDÈLEMENT la réponse écrite par l\'élève sur cette photo (exercice, calcul, rédaction, schéma annoté), mot à mot, sans rien inventer. Garde la structure : lignes de calcul, phrases, étapes. Un schéma → décris-le brièvement entre crochets [Schéma : ...]. SI tu ne peux PAS lire la réponse, ne transcris RIEN et réponds UNIQUEMENT avec ce JSON : {"readable": false, "reason": "explication précise"} où reason dit exactement POURQUOI, choisi parmi : photo floue, luminosité trop faible, mauvais angle, doigt qui cache le texte, texte trop petit, page coupée, reflet. Sinon réponds UNIQUEMENT avec {"readable": true, "text": "la transcription"}. Ne traduis pas.',
     ask: v.question || 'Que montre cette image ?',
     json: (v.question || 'Extrais les informations importantes de cette image.') +
@@ -345,7 +365,10 @@ async function raceVision(parts, maxTok, tried) {
 async function generate(mode, v) {
   const started = Date.now();
   const parts = partsFor(mode, v);
-  const maxTok = (mode === 'ocr' || mode === 'answer') ? 3000 : 1600;
+  /* ✅ v10.9 — 4500 pour l'OCR : une page manuscrite dense va jusqu'à ~500
+     mots + instruction anti-« ... » (les [illisible] comptent) — 3000 tronquait
+     parfois les pages pleines à mi-hauteur (finish_reason length = OCR coupé). */
+  const maxTok = (mode === 'ocr' || mode === 'answer') ? 4500 : 1600;
   const left = () => TOTAL_BUDGET_MS - (Date.now() - started);
   const attempt = async (fn) => {
     try { return await fn(); } catch (e) { return { status: 0, data: null }; }

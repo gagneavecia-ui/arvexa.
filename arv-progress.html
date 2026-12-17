@@ -4150,6 +4150,49 @@ select:focus-visible,
 
     .mmap-card:active { cursor: grabbing; box-shadow: 0 8px 26px rgba(0, 0, 0, 0.42); }
 
+    /* ── ✅ v10.9 — CARTES MENTALES VIVANTES (demande propriétaire :
+       « on va rendre les choses plus animé ») ── */
+    /* 1) Apparition en cascade : chaque carte monte et se dépose une à une */
+    .mmap-card {
+      animation: mmCardIn .55s cubic-bezier(.34, 1.56, .64, 1) both;
+      animation-delay: calc(var(--i, 0) * 70ms + 140ms);
+      transition: box-shadow .25s ease, transform .3s cubic-bezier(.34, 1.56, .64, 1);
+    }
+    @keyframes mmCardIn {
+      from { opacity: 0; transform: scale(.55) translateY(14px); }
+      to   { opacity: 1; transform: scale(1) translateY(0); }
+    }
+    /* 2) La carte mère respire doucement (elle est le cœur de la carte) */
+    .mmap-card.root { animation: mmCardIn .55s cubic-bezier(.34, 1.56, .64, 1) both, mmRootBreathe 3.6s ease-in-out 1.2s infinite; }
+    @keyframes mmRootBreathe {
+      0%, 100% { box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35); }
+      50%      { box-shadow: 0 6px 30px rgba(224, 184, 74, 0.45); }
+    }
+    /* 3) Carte saisie : elle grandit et se détache pendant le drag */
+    .mmap-card.mm-drag {
+      animation: none;
+      transform: scale(1.07);
+      box-shadow: 0 14px 40px rgba(0, 0, 0, 0.55);
+      cursor: grabbing;
+      z-index: 30;
+    }
+    /* 4) Au relâchement : micro-rebond élastique */
+    .mmap-card.mm-settle { animation: mmSettle .45s cubic-bezier(.34, 1.8, .64, 1) both; }
+    @keyframes mmSettle {
+      0% { transform: scale(1.07); }
+      55% { transform: scale(.965); }
+      100% { transform: scale(1); }
+    }
+    /* 5) Liaisons dessinées progressivement à l'apparition */
+    .mmap-lines path.mm-draw {
+      transition: stroke-dashoffset .7s cubic-bezier(.3, .8, .4, 1);
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .mmap-card, .mmap-card.root { animation: none; }
+      .mmap-card.mm-settle { animation: none; }
+      .mmap-lines path.mm-draw { transition: none; stroke-dasharray: none !important; stroke-dashoffset: 0 !important; }
+    }
+
     .mmap-card .mm-num {
       position: absolute;
       left: 9px; top: 9px;
@@ -4844,7 +4887,62 @@ window.firebaseAuth = auth;
 window.ARVX_AI_AUTH_PROVIDER = async () => (auth.currentUser ? await getIdToken(auth.currentUser, true) : null);
 
 const MIN_CONTENT_LENGTH = 40;
-const MAX_CONTENT_LENGTH = 2500; // calibré IA : taille que l'analyse traite sans problème
+const MAX_CONTENT_LENGTH = 30000; // ✅ v10.9 — relevé de 2500 à 30000 caractères (~5 000 mots) : capacité réelle testée des IA (Groq 131k tokens, Gemini ~1M). Aligné serveur (api/progress.js).
+/* ✅ v10.9 — SONS DISCRETS ARVEXA (demande propriétaire : « concernant les
+   sons … c'est à toi de les idées où les sons vont bien ») :
+   moteur Web Audio INLINE (zéro fichier, zéro réseau, zéro latence).
+   - débloqué au 1er geste utilisateur (politique navigateurs mobiles)
+   - très faible volume, enveloppes douces : accompagne, ne surprend pas
+   - réglage persistant : localStorage arvexa_sounds = 'on' | 'off' (défaut : on)
+   Points d'insertion de la page :
+     extraction terminée → 'ding' · analyse terminée → 'chime'
+     carte mentale posée → 'pop' · interruption → 'err' */
+window.ARVX_SND = (function () {
+  let ctx = null;
+  let unlocked = false;
+  function ensure() {
+    if (!ctx) {
+      try { ctx = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { return null; }
+    }
+    if (ctx && ctx.state === 'suspended') { try { ctx.resume(); } catch (e) {} }
+    return ctx;
+  }
+  ['pointerdown', 'touchstart', 'keydown'].forEach((ev) => {
+    window.addEventListener(ev, () => { ensure(); unlocked = true; }, { once: true, passive: true });
+  });
+  function tone(freq, dur, type, vol, delay, slide) {
+    const c = ensure(); if (!c) return;
+    const t0 = c.currentTime + (delay || 0);
+    const o = c.createOscillator(); const g = c.createGain();
+    o.type = type || 'sine';
+    o.frequency.setValueAtTime(freq, t0);
+    if (slide) o.frequency.exponentialRampToValueAtTime(slide, t0 + dur);
+    g.gain.setValueAtTime(0.0001, t0);
+    g.gain.exponentialRampToValueAtTime(vol || 0.10, t0 + 0.02);
+    g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+    o.connect(g); g.connect(c.destination);
+    o.start(t0); o.stop(t0 + dur + 0.05);
+  }
+  const SOUNDS = {
+    ding:  () => { tone(880, 0.16, 'sine', 0.085); tone(1318, 0.20, 'sine', 0.065, 0.09); },
+    chime: () => { [523.25, 659.25, 783.99, 1046.5].forEach((f, i) => tone(f, 0.30, 'sine', 0.075, i * 0.11)); },
+    pop:   () => tone(320, 0.09, 'triangle', 0.11, 0, 170),
+    tick:  () => tone(1050, 0.05, 'sine', 0.04),
+    err:   () => { tone(220, 0.22, 'sine', 0.09); tone(183, 0.26, 'sine', 0.08, 0.15); },
+    click: () => tone(660, 0.05, 'sine', 0.045)
+  };
+  return {
+    play(name) {
+      try {
+        if (localStorage.getItem('arvexa_sounds') === 'off') return;
+        if (!ctx && !unlocked) return;
+        if (SOUNDS[name]) SOUNDS[name]();
+      } catch (e) {}
+    },
+    set(on) { try { localStorage.setItem('arvexa_sounds', on ? 'on' : 'off'); } catch (e) {} }
+  };
+})();
+
 
 var SUBJECTS = {
   mathematiques: { label: 'Mathématiques', emoji: '📐', profile: 'scientific' },
@@ -6471,7 +6569,7 @@ function renderMindmap(mm, posKey) {
     const cls = nd.level === 0 ? 'root' : (nd.level === 1 ? 'br' : 'kid');
     // ✅ v8.73a — la teinte passe par data-mm (palette CSS double sombre/clair)
     // au lieu d'inliner --mm-fg clair sur chaque carte (illisible en clair).
-    const pos = `left:${nd.x.toFixed(1)}px;top:${nd.y.toFixed(1)}px;`;
+    const pos = `left:${nd.x.toFixed(1)}px;top:${nd.y.toFixed(1)}px;--i:${nd.idx || 0};`;
     const tint = (nd.colorIdx !== undefined && nd.level > 0) ? ` data-mm="${nd.colorIdx}"` : '';
     const tap = nd.level === 0 ? 'Carte mère' : (nd.level === 1 ? 'Branche — explication' : 'Explication');
     return `<button type="button" class="mmap-card ${cls}" style="${pos}"${tint} data-node="${nd.id}" draggable="false">
@@ -6633,6 +6731,33 @@ function bindMindmap(rootEl) {
     };
     redraw();
 
+    /* ✅ v10.9 — INTRO ANIMÉE : les liaisons se « dessinent » une à une
+       (stroke-dashoffset) après l'apparition des cartes. Appliqué UNE FOIS :
+       les redraw suivants (drag) régénèrent des paths simples sans animation. */
+    const mmIntroDraw = () => {
+      if (!svg) return;
+      const paths = Array.from(svg.querySelectorAll('path'));
+      paths.forEach((p, i) => {
+        let len = 0;
+        try { len = p.getTotalLength(); } catch (e) { return; }
+        if (!len) return;
+        p.classList.add('mm-draw');
+        p.style.strokeDasharray = String(len);
+        p.style.strokeDashoffset = String(len);
+        p.style.transitionDelay = `${(i * 90).toFixed(0)}ms`;
+      });
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        paths.forEach((p) => { if (p.style.strokeDashoffset) p.style.strokeDashoffset = '0'; });
+      }));
+      // après l'intro : on retire le dasharray (artefacts de zoom sans lui)
+      setTimeout(() => {
+        paths.forEach((p) => { p.style.strokeDasharray = ''; p.style.strokeDashoffset = ''; p.style.transitionDelay = ''; });
+      }, paths.length * 90 + 1100);
+    };
+    if (!matchMedia || !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      setTimeout(mmIntroDraw, 80);
+    }
+
     const savePositions = () => {
       if (!wrap.__mmMeta || !wrap.__mmMeta.posKey) return;
       const saved = {};
@@ -6653,6 +6778,10 @@ function bindMindmap(rootEl) {
         const ce = e.target.closest ? e.target.closest('.mmap-card') : null;
         const nd = ce ? byId[ce.dataset.node] : null;
         dragCard = nd ? { el: ce, nd } : null;
+        if (dragCard) {
+          /* ✅ v10.9 — la carte saisie se détache visuellement du reste */
+          try { ce.classList.add('mm-drag'); } catch (err) {}
+        }
       }
       if (pts.size === 2) {
         dragCard = null; // pincement = zoom, jamais un déplacement de carte
@@ -6701,6 +6830,15 @@ function bindMindmap(rootEl) {
           openMindmapModal(dragCard.nd, wrap.__mmMeta || null);
         } else if (wrap.__mmDirty) {
           savePositions(); // ✅ positions trouvées à la prochaine visite
+          /* ✅ v10.9 — la carte « se pose » : micro-rebond + son discret */
+          try {
+            dragCard.el.classList.remove('mm-drag');
+            dragCard.el.classList.add('mm-settle');
+            setTimeout(() => { try { dragCard.el.classList.remove('mm-settle'); } catch (e) {} }, 520);
+          } catch (err) {}
+          try { if (window.ARVX_SND) ARVX_SND.play('pop'); } catch (err) {}
+        } else {
+          try { dragCard.el.classList.remove('mm-drag'); } catch (err) {}
         }
         dragCard = null;
         wrap.__mmDirty = false;
@@ -8340,6 +8478,9 @@ function acJobEnd(label) {
   if (label) acJob.label = label;
   acElapsedStop(); // ✅ v9.00 — chrono stoppé à la fin
   acJobStep(100, label);
+  /* ✅ v10.9 — son de réussite : courte « ding » pour une extraction,
+     carillon « chime » pour une analyse complète */
+  try { if (window.ARVX_SND) ARVX_SND.play(acJob.kind === 'analyse' ? 'chime' : 'ding'); } catch (e) {}
   acJob.active = false;
   acJobWatchdogClear(); // ✅ v8.89
   acLockSet(false);     // ✅ v8.89 — tout se débloque à la fin
@@ -8363,6 +8504,8 @@ function acJobStop() {
     const it = acQueueGet(acJob.qid);
     if (it && it.status === 'running') {
       acQueueUpsert({ id: acJob.qid, status: 'interrompu', text: acJob.partText });
+      /* ✅ v10.9 — son doux d'interruption (pas d'alarme, juste signaler) */
+      try { if (window.ARVX_SND) ARVX_SND.play('err'); } catch (e) {}
     }
   }
   acPillUpdate();

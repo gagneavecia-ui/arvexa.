@@ -102,7 +102,7 @@ var SUBJECT_INFO = {
   arts:              { label: 'Arts & Musique',     profile: 'general' }
 };
 const MIN_CONTENT_LENGTH = 40;
-const MAX_CONTENT_LENGTH = 2500; // calibré IA : aligné sur le cahier (budget analyse)
+const MAX_CONTENT_LENGTH = 30000; // ✅ v10.9 — relevé de 2500 à 30000 caractères (~5 000 mots) après TESTS RÉELS : les modèles (Groq gpt-oss-120b 131k tokens, Gemini ~1M, Mistral 128k) absorbent largement ; les 4 tâches d'analyse tournent en parallèle et tiennent dans le budget Vercel 60 s. Aligné côté client (arv-progress.html).
 
 const FREE_SECTION_LIMIT = 0; // ✅ v8.78a — plus de quota gratuit mensuel (demande du propriétaire : « il n'y a plus de recharges gratuites par jour ») — la réserve dédiée « résumés » (5 requêtes offertes à l'inscription + packs Marketplace) prend le relais dès la 1ʳᵉ analyse
 // ✅ v8.48a — Vercel HOBBY = plafond RÉEL 60 s par exécution de fonction
@@ -2679,10 +2679,30 @@ function getPromptsForProfile(profile, context) {
   // calcul ; SVT : terminologie biologique exacte ; philosophie : concepts ;
   // français : règles nommées ; langues : traductions exactes ; histoire-géo :
   // dates/acteurs/causes…). Chaque matière garde SES conventions — zéro mélange.
+  // ✅ v10.9 — PÉDAGOGIE « UN CM2 COMPREND UN COURS DE BAC » (demande du
+  // propriétaire) : injectée dans l'explication de TOUS les profils, en plus
+  // de la rigueur matière. Analogies du quotidien, chaque terme défini dès sa
+  // première apparition, une idée par phrase, exemple concret ancré en
+  // Afrique francophone, résumé enfantin par partie.
+  const PEDAGOGY_CM2 = `
+
+PÉDAGOGIE « MÊME UN CM2 COMPREND » (obligatoire, sans exception) :
+- Ouvre chaque partie avec UNE IMAGE MENTALE simple du quotidien (marché, cuisine, téléphone, transport, foot, ferme) ou une analogie concrète avant tout terme technique.
+- DÉFINIS chaque terme technique ou scientifique DÈS SA PREMIÈRE APPARITION, en une phrase courte entre parenthèses, avec un exemple simple. Aucun mot savant ne reste non défini.
+- UNE IDÉE PAR PHRASE : jamais deux notions dans la même phrase ; phrase ≤ 20 mots ; enchaîne les étapes comme une recette de cuisine (« d'abord… ensuite… donc… »).
+- Donne AU MOINS UN exemple concret par partie, ancré dans la vie réelle d'un élève d'Afrique francophone (nombres en FCFA, lieux familiers, situations connues).
+- Explique le POURQUOI avant le COMMENT : pourquoi ça existe, à quoi ça sert, puis comment ça marche, étape par étape.
+- Termine chaque partie par une ligne « En une phrase : » qui reformule l'idée clé avec les mots les plus simples possibles (ce qu'un enfant de 10 ans répéterait).
+- INTERDIT : jargon non défini, symbole mathématique sans explication de ce qu'il représente, phrase abstraite sans exemple, raccourci logique non démontré.`;
   const rigor = RIGOR_BY_PROFILE[profile] || RIGOR_BY_PROFILE.general;
   for (const t of tasks) {
     if (t.name === 'explanation' && t.userPrompt) {
-      t.userPrompt += `\n\n${rigor}`;
+      t.userPrompt += `\n\n${rigor}${PEDAGOGY_CM2}`;
+      // ✅ v10.9 — cours longs (jusqu'à 30000 caractères) : l'explication a
+      // besoin de plus de sortie — 3800 tronquait les leçons denses
+      // (finish_reason length → JSON coupé → relais). 5000 tokens de sortie
+      // tiennent dans le budget 60 s (testé réellement).
+      t.maxTokens = 5000;
     }
   }
   const order = { explanation: 1, questions_a: 2, questions_b: 3, structure: 4 };
@@ -4579,7 +4599,7 @@ async function generateSectionExtras(uid, body) {
   const s = snap.data();
   const analysis = s.analysis || {};
   const title = clampStr(s.title || 'Leçon', 150);
-  const raw = clampStr(s.rawInput || '', 4200);
+  const raw = clampStr(s.rawInput || '', 15000); // ✅ v10.9 — suit la nouvelle limite (30000) : la carte/QCM se construisent sur le cœur de la leçon (15k chars suffisent et restent dans le budget temps)
   if (!raw || raw.length < 40) throw { status: 400, message: 'Le contenu de la section est trop court pour générer des extras.' };
 
   const need = [];

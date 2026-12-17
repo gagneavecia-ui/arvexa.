@@ -351,12 +351,58 @@
       }
     }
 
-    $('deckCard').addEventListener('click', () => $('deckCard').classList.toggle('flipped'));
+    /* ✅ v10.9 — SONS DISCRETS (Web Audio inline, même moteur que Résumé/Épreuve) :
+       retour de carte → 'tick' · fin de pile → 'chime' */
+    window.ARVX_SND = (function () {
+      let ctx = null;
+      let unlocked = false;
+      function ensure() {
+        if (!ctx) { try { ctx = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { return null; } }
+        if (ctx && ctx.state === 'suspended') { try { ctx.resume(); } catch (e) {} }
+        return ctx;
+      }
+      ['pointerdown', 'touchstart', 'keydown'].forEach((ev) => {
+        window.addEventListener(ev, () => { ensure(); unlocked = true; }, { once: true, passive: true });
+      });
+      function tone(freq, dur, type, vol, delay, slide) {
+        const c = ensure(); if (!c) return;
+        const t0 = c.currentTime + (delay || 0);
+        const o = c.createOscillator(); const g = c.createGain();
+        o.type = type || 'sine';
+        o.frequency.setValueAtTime(freq, t0);
+        if (slide) o.frequency.exponentialRampToValueAtTime(slide, t0 + dur);
+        g.gain.setValueAtTime(0.0001, t0);
+        g.gain.exponentialRampToValueAtTime(vol || 0.10, t0 + 0.02);
+        g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+        o.connect(g); g.connect(c.destination);
+        o.start(t0); o.stop(t0 + dur + 0.05);
+      }
+      const SOUNDS = {
+        ding:  () => { tone(880, 0.16, 'sine', 0.085); tone(1318, 0.20, 'sine', 0.065, 0.09); },
+        chime: () => { [523.25, 659.25, 783.99, 1046.5].forEach((f, i) => tone(f, 0.30, 'sine', 0.075, i * 0.11)); },
+        pop:   () => tone(320, 0.09, 'triangle', 0.11, 0, 170),
+        tick:  () => tone(1050, 0.05, 'sine', 0.04),
+        err:   () => { tone(220, 0.22, 'sine', 0.09); tone(183, 0.26, 'sine', 0.08, 0.15); },
+        click: () => tone(660, 0.05, 'sine', 0.045)
+      };
+      return {
+        play(name) {
+          try {
+            if (localStorage.getItem('arvexa_sounds') === 'off') return;
+            if (!ctx && !unlocked) return;
+            if (SOUNDS[name]) SOUNDS[name]();
+          } catch (e) {}
+        },
+        set(on) { try { localStorage.setItem('arvexa_sounds', on ? 'on' : 'off'); } catch (e) {} }
+      };
+    })();
+
+    $('deckCard').addEventListener('click', () => { $('deckCard').classList.toggle('flipped'); try { if (window.ARVX_SND) ARVX_SND.play('tick'); } catch (e) {} });
     $('deckCard').addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); $('deckCard').classList.toggle('flipped'); }
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); $('deckCard').classList.toggle('flipped'); try { if (window.ARVX_SND) ARVX_SND.play('tick'); } catch (err) {} }
     });
-    $('deckPrev').addEventListener('click', () => { if (deckPos > 0) { deckPos--; paintCard(); } });
-    $('deckNext').addEventListener('click', () => { if (deckPos < deck.length - 1) { deckPos++; paintCard(); } });
+    $('deckPrev').addEventListener('click', () => { if (deckPos > 0) { deckPos--; paintCard(); try { if (window.ARVX_SND) ARVX_SND.play('click'); } catch (e) {} } });
+    $('deckNext').addEventListener('click', () => { if (deckPos < deck.length - 1) { deckPos++; paintCard(); try { if (window.ARVX_SND) ARVX_SND.play('click'); } catch (e) {} } else { try { if (window.ARVX_SND) ARVX_SND.play('chime'); } catch (e) {} } });
     $('deckAgain').addEventListener('click', () => { window.location.href = 'flashcards.html'; });
 
     document.addEventListener('DOMContentLoaded', boot);

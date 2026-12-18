@@ -258,7 +258,12 @@ service cloud.firestore {
       // et à l'admin (console). Suppression : jamais via le client.
       match /progression/{docId} {
         allow read: if isOwner(userId) || isAdmin();
-        allow create, update: if isOwner(userId)
+        // ✅ v10.4 — docId != 'streak' : les règles Firestore s'additionnent
+        // (OU logique entre matches) — sans cette exclusion, la règle
+        // parente autorisait TOUTE écriture dans progression/streak et
+        // contournait toutes les gardes anti-triche du match /streak.
+        allow create, update: if docId != 'streak'
+          && isOwner(userId)
           && (!('readParts' in request.resource.data)
               || (request.resource.data.readParts is list
                   && request.resource.data.readParts.size() <= 8000))
@@ -271,12 +276,11 @@ service cloud.firestore {
           && (!('stats' in request.resource.data)
               || request.resource.data.stats is map);
         allow delete: if false;
+      }
 
-        // ── Série 🔥 cloud (v6 — P2) : doc unique « streak » —
-        // multi-appareils ; champs EXACTS et bornés (un compte tricheur ne
-        // peut pas écrire count = 999 999 ; le serveur re-vérifie de toute
-        // façon l'activité réelle avant l'essai Premium).
-        match /streak {
+      // ✅ v10.4 — match /progression/streak en FRÈRE du wildcard (jamais
+      // évalué comme octroi d'accès quand il était imbriqué dedans).
+      match /progression/streak {
           allow read: if isOwner(userId) || isAdmin();
           // ✅ v10.3 — ANTI-TRICHE renforcée (audit 12/2026) :
           //  - CRÉATION : une nouvelle série démarre à 0 ou 1 jour maximum ;
@@ -323,7 +327,6 @@ service cloud.firestore {
                 : request.resource.data.count <= resource.data.count + 7)
             && request.resource.data.best >= resource.data.best;
           allow delete: if false;
-        }
       }
 
       // ─── favorites ──────────────────────────────────────────────

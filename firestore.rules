@@ -285,7 +285,10 @@ service cloud.firestore {
           //    multiple de valeurs gonflées le même jour) ;
           //  - nouveau jour → croissance plafonnée à +7 par écriture (absorbe
           //    le rattrapage hors-ligne d'un élève, bloque les sauts arbitraires) ;
-          //  - freeze = 1 → aucune croissance de count ;
+          //  - freeze : réserve de congé bornée 0/1, libre (le plafond +7/jour
+          //    borne déjà la triche — v10.4 : l'ancienne clause qui bloquait
+          //    toute croissance quand freeze==1 empêchait la croissance
+          //    NORMALE du compteur, la réserve étant à 1 par défaut) ;
           //  - best ne peut jamais descendre.
           allow create: if isOwner(userId)
             && request.resource.data.keys().hasOnly(['count', 'best', 'freeze', 'last'])
@@ -318,9 +321,6 @@ service cloud.firestore {
             && (request.resource.data.last == resource.data.last
                 ? request.resource.data.count == resource.data.count
                 : request.resource.data.count <= resource.data.count + 7)
-            && (request.resource.data.freeze == 1
-                ? request.resource.data.count <= resource.data.count
-                : true)
             && request.resource.data.best >= resource.data.best;
           allow delete: if false;
         }

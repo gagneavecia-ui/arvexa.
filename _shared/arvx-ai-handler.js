@@ -716,7 +716,14 @@ async function handler(req, res) {
 
   let payload;
   try {
-    payload = JSON.parse(await readBody(req));
+    /* ✅ v10.4 — body pré-parsé transmis par /api/arv?kit=1 (le flux a déjà
+       été consommé par Vercel avant la délégation). Sans ce fallback, la
+       relecture du flux suspendait la requête → 504 « service indispo ». */
+    if (req.__arvxBody && typeof req.__arvxBody === 'object') {
+      payload = req.__arvxBody;
+    } else {
+      payload = JSON.parse(await readBody(req));
+    }
   } catch (e) {
     const too = e && e.code === 'too_large';
     json(res, too ? 413 : 400, { ok: false, error: too ? 'too_large' : 'bad_request' });

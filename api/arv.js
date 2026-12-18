@@ -762,6 +762,11 @@ module.exports = async function handler(request, response) {
         creditsRemaining: kitCredit.remaining || 0
       });
     }
+    /* ✅ v10.4 — FIX « Service momentanément indisponible » (photos/doc/chat
+       du kit) : request.body a DÉJÀ été lu ci-dessus (kitTask) → sur Vercel
+       le flux est consommé ; le handler kit qui relisait le flux suspendait
+       la promesse → timeout 60 s → 504. On transmet le body pré-parsé. */
+    request.__arvxBody = (request.body && typeof request.body === 'object') ? request.body : null;
     return require('../_shared/arvx-ai-handler.js')(request, response);
   }
   if (request.method !== 'POST') {

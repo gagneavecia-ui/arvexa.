@@ -652,6 +652,16 @@ function normalizeMathInput(text) {
 
 // ────────────────────────────────────────────────────────────────
 // IA — FOURNISSEURS
+// ═══ ✅ v10.12 — LADDER REFAIT (demande du propriétaire : « donner un très
+//   bon feeling entre les fournisseurs, du plus important au moins important »)
+//   6 fournisseurs GRATUITS, chacun absorbe le débordement du précédent :
+//   1. Groq        — ultra rapide, JSON fiable (TPM serrés par modèle)
+//   2. Kado        — NOUVEAU : managé Azure, ~2 M tokens/élève/jour, vision+JSON
+//   3. Cloudflare  — NOUVEAU (Claudfare du propriétaire) : Workers AI,
+//                    llama-3.3-70b-fp8-fast + gpt-oss-120b + qwen3.8 (10k neurons/j)
+//   4. OpenRouter  — :free plafonné 50 req/jour (compte) → absorbe le surplus
+//   5. Gemini      — OCR/relais, quota variable selon la clé
+//   6. Mistral     — relais final expérimental
 // ────────────────────────────────────────────────────────────────
 function getProviders() {
   return [
@@ -674,6 +684,36 @@ function getProviders() {
       fallbackModels: ['openai/gpt-oss-20b', 'qwen/qwen3.8-27b'],
       jsonMode: true
     },
+    /* ✅ v10.12 — KADO (kado.so) : l'AD-FUNDED gratuit commercial. OpenAI-
+       compatible PLEIN (sondé en direct le 21/12/2026 : texte OK 200, JSON
+       mode OK, vision image_url OK, modèle « kado »). Quota généreux
+       (~1 000 requêtes ou 2 M tokens par élève/jour) → c'est LUI le grand
+       tampon quand Groq sature en TPM. */
+    process.env.KADO_API_KEY ? {
+      name: 'Kado',
+      key: process.env.KADO_API_KEY,
+      endpoint: 'https://api.kado.so/v1/chat/completions',
+      model: process.env.KADO_MODEL || 'kado',
+      jsonMode: true,
+      safetyId: 'arvexa-school'
+    } : null,
+    /* ✅ v10.12 — CLOUDFLARE WORKERS AI (« Claudfare » du propriétaire : id
+       compte 2923928c… + token cfut_…, sondé en direct le 21/12/2026 : texte
+       OK, JSON mode OK, vision llama-4-scout OK). Endpoint OpenAI-compatible
+       natif /ai/v1/chat/completions. 10 000 neurons/jour gratuits. */
+    (process.env.CLOUDFLARE_API_KEY && process.env.CLOUDFLARE_ACCOUNT_ID) ? {
+      name: 'Cloudflare',
+      key: process.env.CLOUDFLARE_API_KEY,
+      endpoint: 'https://api.cloudflare.com/client/v4/accounts/' + process.env.CLOUDFLARE_ACCOUNT_ID + '/ai/v1/chat/completions',
+      model: process.env.CLOUDFLARE_MODEL || '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
+      fallbackModels: [
+        '@cf/openai/gpt-oss-120b',
+        '@cf/qwen/qwen3.8-27b',
+        '@cf/mistralai/mistral-small-3.1-24b-instruct',
+        '@cf/google/gemma-4-26b-a4b-it'
+      ],
+      jsonMode: true
+    } : null,
     {
       name: 'OpenRouter',
       key: process.env.OPENROUTER_API_KEY,
@@ -702,20 +742,20 @@ function getProviders() {
       }
     },
     {
-      name: 'Mistral',
-      key: process.env.MISTRAL_API_KEY,
-      endpoint: 'https://api.mistral.ai/v1/chat/completions',
-      model: process.env.MISTRAL_MODEL || 'mistral-large-latest',
-      fallbackModels: ['mistral-small-latest'],
-      jsonMode: true
-    },
-    {
       name: 'Gemini',
       key: process.env.GEMINI_API_KEY,
       endpoint: `https://generativelanguage.googleapis.com/v1beta/models/${process.env.GEMINI_MODEL || 'gemini-3.8-flash'}:generateContent`,
       // ✅ v8.9 — si le modèle de l'env n'existe pas → modèles stables connus
       fallbackModels: ['gemini-flash-latest', 'gemini-2.0-flash'],
       gemini: true
+    },
+    {
+      name: 'Mistral',
+      key: process.env.MISTRAL_API_KEY,
+      endpoint: 'https://api.mistral.ai/v1/chat/completions',
+      model: process.env.MISTRAL_MODEL || 'mistral-large-latest',
+      fallbackModels: ['mistral-small-latest'],
+      jsonMode: true
     }
   ].filter((p) => Boolean(p.key));
 }
@@ -873,6 +913,8 @@ async function attemptProviderOnce(provider, model, timeoutMs, { systemPrompt, u
     };
 
     if (provider.jsonMode) body.response_format = { type: 'json_object' };
+    // ✅ v10.12 — Kado exige un identifiant d'app non-PII (safety_identifier)
+    if (provider.safetyId) body.safety_identifier = provider.safetyId;
     // ✅ v8.65a — modèles à raisonnement (nemotron/particle/ernie) : exclure le
     // raisonnement pour que le CONTENT contienne vraiment la réponse (testé en
     // direct le 26/11/2026 — sans cela, gros prompt = content vide).
@@ -972,7 +1014,7 @@ async function callProvider(provider, { systemPrompt, userPrompt, maxTokens = 40
   // - finish_reason « length » / « MAX_TOKENS » = troncature OFFICIELLE du
   //   fournisseur → modèle suivant ET maxTokens ×1,6 (plafonné 8000) pour la
   //   suite du tour : la sortie doit FINIR, jamais être coupée.
-  const perTry = { 'Groq': 18000, 'OpenRouter': 20000, 'Mistral': 45000, 'Gemini': 38000 };
+  const perTry = { 'Groq': 18000, 'Kado': 22000, 'Cloudflare': 22000, 'OpenRouter': 20000, 'Mistral': 45000, 'Gemini': 38000 };
   const baseTimeout = perTry[provider.name] || 20000;
   const models = [provider.model]
     .concat(Array.isArray(provider.fallbackModels) ? provider.fallbackModels : [])
@@ -1061,22 +1103,20 @@ async function callProvider(provider, { systemPrompt, userPrompt, maxTokens = 40
 // les files tournent en parallèle. Repli sur fournisseur INACTIF uniquement.
 // + GESTION DES 429 : un fournisseur en rate-limit est écarté 25 s (retry-after si fourni).
 // Affectation calibrée sur les limites réelles observées :
-// - Groq (TPM 8000/min) : UNIQUEMENT l'explication (tâche la plus critique)
-// - OpenRouter (lent mais sans TPM serré) : questions + qcm en file
-// - Mistral : structure
-const TASK_PROVIDER_PREF = {
-  // ✅ v8.46c — Groq premier (vivante depuis Vercel, 522 ms prouvée par la
-  // sonde health.js) ; OpenRouter en secours — son tier gratuit est plafonné
-  // à 50 requêtes/JOUR (free-models-per-day, découvert par sonde) : il ne
-  // doit absorber que le débordement TPM de Groq (8000 tokens/min) et pas
-  // toute la charge. Gemini (clé non standard, FAILED_PRECONDITION) et
-  // Mistral (non configuré) restent des relais finaux.
-  explanation: ['Groq', 'OpenRouter', 'Gemini', 'Mistral'],
-  structure:   ['Groq', 'OpenRouter', 'Mistral', 'Gemini'],
-  questions_a: ['Groq', 'OpenRouter', 'Gemini', 'Mistral'],
-  questions_b: ['Groq', 'OpenRouter', 'Gemini', 'Mistral'],
-  qcm:         ['Groq', 'OpenRouter', 'Gemini', 'Mistral']
-};
+  // ✅ v10.12 — RÉPARTITION ÉQUILIBRÉE « bon feeling entre fournisseurs » :
+  // chaque tâche a SON fournisseur principal (du plus important au moins
+  // important), et les 6 prennent le relais les uns des autres — plus aucun
+  // fournisseur n'est gorgé de toutes les tâches (cause des 429 en cascade).
+  //   explanation (la plus critique)  → Groq d'abord (le plus rapide/fiable)
+  //   structure / questions_a / qcm   → Kado d'abord (quota journalier énorme)
+  //   questions_b                     → Cloudflare d'abord
+  const TASK_PROVIDER_PREF = {
+    explanation: ['Groq', 'Kado', 'Cloudflare', 'OpenRouter', 'Gemini', 'Mistral'],
+    structure:   ['Kado', 'Groq', 'Cloudflare', 'OpenRouter', 'Gemini', 'Mistral'],
+    questions_a: ['Kado', 'Cloudflare', 'Groq', 'OpenRouter', 'Gemini', 'Mistral'],
+    questions_b: ['Cloudflare', 'Kado', 'Groq', 'OpenRouter', 'Gemini', 'Mistral'],
+    qcm:         ['Kado', 'Cloudflare', 'Groq', 'OpenRouter', 'Gemini', 'Mistral']
+  };
 
 function distributeTasks(tasks, providers) {
   if (providers.length === 0) return [];
@@ -1098,9 +1138,11 @@ function distributeTasks(tasks, providers) {
 async function runParallelTasks(tasks, providers, deadline, onTaskDone) {
   const queues = distributeTasks(tasks, providers);
   const results = new Array(tasks.length).fill(null);
-  // Concurrence max par fournisseur : Mistral (payant) accepte 2 requêtes
-  // parallèles ; Groq est limité à 1 (TPM 8000/min) ; OpenRouter 2.
-  const MAX_CONC = { 'Groq': 1, 'OpenRouter': 2, 'Mistral': 2, 'Gemini': 3 };
+  // Concurrence max par fournisseur : Groq est limité à 1 (TPM 8000/min) ;
+  // ✅ v10.12 — Kado et Cloudflare acceptent 2 requêtes parallèles chacun
+  // (quotas journaliers généreux, pas de TPM serré) → le fan-out des 5 tâches
+  // se répartit VRAIMENT au lieu de faire la queue chez Groq.
+  const MAX_CONC = { 'Groq': 1, 'Kado': 2, 'Cloudflare': 2, 'OpenRouter': 2, 'Mistral': 2, 'Gemini': 3 };
   const busy = new Map(providers.map((p) => [p.name, 0]));
   const blockedUntil = new Map(providers.map((p) => [p.name, 0]));
 
@@ -4564,8 +4606,10 @@ async function callExtrasTask(taskName, providers, { systemPrompt, userPrompt, m
   // Vercel était une restriction de RÉGION du poste de diagnostic. OpenRouter
   // devient SECOURS (son tier gratuit est plafonné à 50 requêtes/JOUR — sonde
   // : « free-models-per-day ») : Groq d'abord préserve le quota du jour.
-  const pref = { qcm: ['Groq', 'OpenRouter', 'Gemini', 'Mistral'], mindmap: ['Groq', 'OpenRouter', 'Gemini', 'Mistral'] }[taskName]
-    || ['Groq', 'OpenRouter', 'Gemini', 'Mistral'];
+  /* ✅ v10.12 — ordre de secours aligné sur le nouveau ladder (Kado et
+     Cloudflare avant OpenRouter : quotas journaliers 10× supérieurs) */
+  const pref6 = ['Kado', 'Cloudflare', 'Groq', 'OpenRouter', 'Gemini', 'Mistral'];
+  const pref = { qcm: pref6, mindmap: pref6 }[taskName] || pref6;
   const byName = new Map(providers.map((p) => [p.name, p]));
   let lastErr = null;
   for (const name of pref) {

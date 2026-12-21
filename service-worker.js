@@ -46,9 +46,9 @@
 //     rechargement silencieux géré par register-sw.js.
 // ================================================================
 
-let SW_VERSION = 'arvexa-fast-v10.10';
+let SW_VERSION = 'arvexa-fast-v10.12';
 
-const PRECACHE = 'arvexa-precache-v10.10';
+const PRECACHE = 'arvexa-precache-v10.12';
 
 /* Fichiers essentiels précachés à l'installation (petits, rapides) */
 const CORE_ASSETS = [

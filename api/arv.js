@@ -122,7 +122,48 @@ async function generateVisionReply(messages, images) {
     }
   }
 
-  /* 2) OpenRouter — modèles vision gratuits manuscrit-first */
+  /* ✅ v10.12 — 2) KADO — vision OpenAI-compatible, grand tampon gratuit */
+  if (process.env.KADO_API_KEY && left() > 4000) {
+    try {
+      const r = await fetchJsonPost('https://api.kado.so/v1/chat/completions', {
+        model: process.env.KADO_MODEL || 'kado',
+        max_tokens: 1600,
+        temperature: 0.5,
+        safety_identifier: 'arvexa-school',
+        messages: [
+          ...(systemText ? [{ role: 'system', content: systemText }] : []),
+          ...prior,
+          { role: 'user', content: parts }
+        ]
+      }, { Authorization: 'Bearer ' + process.env.KADO_API_KEY }, Math.min(17000, left()));
+      const text = String(r?.data?.choices?.[0]?.message?.content || '').trim();
+      if (r.ok && text && !visionLooksUseless(text)) return text;
+    } catch (e) { /* relais suivant */ }
+  }
+
+  /* ✅ v10.12 — 3) CLOUDFLARE WORKERS AI — llama-4-scout (vision rapide) */
+  if (process.env.CLOUDFLARE_API_KEY && process.env.CLOUDFLARE_ACCOUNT_ID && left() > 4000) {
+    const cfUrl = 'https://api.cloudflare.com/client/v4/accounts/' + process.env.CLOUDFLARE_ACCOUNT_ID + '/ai/v1/chat/completions';
+    for (const model of ['@cf/meta/llama-4-scout-17b-16e-instruct', '@cf/meta/llama-3.2-11b-vision-instruct']) {
+      if (left() < 4000) break;
+      try {
+        const r = await fetchJsonPost(cfUrl, {
+          model,
+          max_tokens: 1600,
+          temperature: 0.5,
+          messages: [
+            ...(systemText ? [{ role: 'system', content: systemText }] : []),
+            ...prior,
+            { role: 'user', content: parts }
+          ]
+        }, { Authorization: 'Bearer ' + process.env.CLOUDFLARE_API_KEY }, Math.min(17000, left()));
+        const text = String(r?.data?.choices?.[0]?.message?.content || '').trim();
+        if (r.ok && text && !visionLooksUseless(text)) return text;
+      } catch (e) { /* relais suivant */ }
+    }
+  }
+
+  /* 4) OpenRouter — modèles vision gratuits manuscrit-first */
   if (process.env.OPENROUTER_API_KEY) {
     for (const model of OR_VISION_MODELS) {
       if (left() < 4000) break;
@@ -143,7 +184,7 @@ async function generateVisionReply(messages, images) {
     }
   }
 
-  /* 3) Groq — modèles vision Llama-4 */
+  /* 5) Groq — modèles vision Llama-4 */
   if (process.env.GROQ_API_KEY) {
     for (const model of GROQ_VISION_MODELS) {
       if (left() < 4000) break;
@@ -536,10 +577,26 @@ function getProviders() {
     'HTTP-Referer': process.env.APP_ORIGIN || '',
     'X-Title': 'ARVEXA School'
   };
-  // ✅ v8.65a — chaîne :free VÉRIFIÉE EN DIRECT le 26/11/2026 (Groq 403 +
-  // gpt-oss-120b OpenRouter = modèle PAYANT → 402 compte 0 crédit : cause
-  // des échecs « erreur » en discussion/questionnaire). Relais suivants si
-  // cap partagé 429. Groq et Mistral restent en fin de chaîne si réactivés.
+  // ═══ ✅ v10.12 — LADDER CHAT REFAIT (du plus important au moins important) :
+  // Kado (quota ~2 M tokens/jour) → Groq (le plus rapide) → Cloudflare
+  // (Workers AI, llama-3.3-70b) → OpenRouter :free (cap 50/jour, en secours)
+  // → Mistral (relais final). Chacun absorbe le débordement du précédent.
+  const kado = process.env.KADO_API_KEY ? {
+    name: 'Kado',
+    key: process.env.KADO_API_KEY,
+    endpoint: 'https://api.kado.so/v1/chat/completions',
+    model: process.env.KADO_MODEL || 'kado',
+    headers: {},
+    extraBody: { safety_identifier: 'arvexa-school' }
+  } : null;
+  const cf = (process.env.CLOUDFLARE_API_KEY && process.env.CLOUDFLARE_ACCOUNT_ID) ? {
+    name: 'Cloudflare',
+    key: process.env.CLOUDFLARE_API_KEY,
+    endpoint: 'https://api.cloudflare.com/client/v4/accounts/' + process.env.CLOUDFLARE_ACCOUNT_ID + '/ai/v1/chat/completions',
+    model: process.env.CLOUDFLARE_MODEL || '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
+    fallbackModels: ['@cf/openai/gpt-oss-120b', '@cf/qwen/qwen3.8-27b'],
+    headers: {}
+  } : null;
   const orModel = (name, model) => ({
     name: 'OpenRouter ' + name,
     key: process.env.OPENROUTER_API_KEY,
@@ -548,18 +605,18 @@ function getProviders() {
     headers: orHeaders
   });
   return [
-    process.env.OPENROUTER_API_KEY ? orModel('particle-1:free', 'particle-ai/particle-1:free') : null,
-    process.env.OPENROUTER_API_KEY ? orModel('nemotron-3-ultra:free', 'nvidia/nemotron-3-ultra-550b-a55b:free') : null,
-    process.env.OPENROUTER_API_KEY ? orModel('ernie-5.5-flash:free', 'baidu/ernie-5.5-flash-preview:free') : null,
-    process.env.OPENROUTER_API_KEY ? orModel('gemma-4-31b:free', 'google/gemma-4-31b-it:free') : null,
-    process.env.OPENROUTER_API_KEY ? orModel('ling-3.2-flash:free', 'inclusionai/ling-3.2-flash:free') : null,
+    kado,
     process.env.GROQ_API_KEY ? {
       name: 'Groq',
       key: process.env.GROQ_API_KEY,
       endpoint: 'https://api.groq.com/openai/v1/chat/completions',
       model: process.env.GROQ_MODEL || 'openai/gpt-oss-120b',
+      fallbackModels: ['openai/gpt-oss-20b', 'qwen/qwen3.8-27b'],
       headers: {}
     } : null,
+    cf,
+    process.env.OPENROUTER_API_KEY ? orModel('particle-1:free', 'particle-ai/particle-1:free') : null,
+    process.env.OPENROUTER_API_KEY ? orModel('gemma-4-31b:free', 'google/gemma-4-31b-it:free') : null,
     process.env.MISTRAL_API_KEY ? {
       name: 'Mistral',
       key: process.env.MISTRAL_API_KEY,
@@ -581,6 +638,8 @@ async function callProvider(provider, messages, maxTokens = 1200) {
       max_tokens: maxTokens,
       messages
     };
+    // ✅ v10.12 — champs additionnels par fournisseur (Kado : safety_identifier)
+    if (provider.extraBody) Object.assign(body, provider.extraBody);
     // gpt-oss = modèle de raisonnement : effort bas → tokens réservés au contenu
     if (/gpt-oss/.test(provider.model || '')) body.reasoning_effort = 'low';
     // ✅ v8.65a — chaîne :free à raisonnement : exclure le raisonnement
@@ -623,18 +682,25 @@ async function generateWithFallback(messages) {
 
   const errors = [];
 
+  // ✅ v10.12 — rotation des MODÈLES dans chaque fournisseur (fallbackModels) :
+  // les TPM Groq sont des seaux PAR MODÈLE et Cloudflare expose plusieurs
+  // modèles — la rotation continue avant de sauter au fournisseur suivant.
   for (const provider of providers) {
-    try {
-      console.log(`[ARV] Tentative ${provider.name}...`);
-      const reply = await callProvider(provider, messages);
-      if (reply && reply.length > 0) {
-        console.log(`[ARV] ✅ ${provider.name} a répondu`);
-        return { reply, provider: provider.name };
+    const models = [provider.model].concat(Array.isArray(provider.fallbackModels) ? provider.fallbackModels : []).filter(Boolean);
+    for (const model of models) {
+      try {
+        console.log(`[ARV] Tentative ${provider.name} (${model})...`);
+        const reply = await callProvider({ ...provider, model }, messages);
+        if (reply && reply.length > 0) {
+          console.log(`[ARV] ✅ ${provider.name} a répondu`);
+          return { reply, provider: provider.name };
+        }
+        errors.push(`${provider.name}: réponse vide`);
+      } catch (error) {
+        errors.push(`${provider.name}: ${error.message}`);
+        console.warn(`[ARV] ❌ ${provider.name} échec: ${error.message}`);
+        if (error.message && /401|403|auth/i.test(error.message)) break; // clé morte → fournisseur suivant
       }
-      errors.push(`${provider.name}: réponse vide`);
-    } catch (error) {
-      errors.push(`${provider.name}: ${error.message}`);
-      console.warn(`[ARV] ❌ ${provider.name} échec: ${error.message}`);
     }
   }
 

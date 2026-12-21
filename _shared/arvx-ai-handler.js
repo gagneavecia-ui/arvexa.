@@ -63,6 +63,13 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
    gemma-4-26b-a4b. La course et le secours sont réalignés SUR CE CATALOGUE RÉEL. */
 const RACE_SET = {
   gemini: ['gemini-3.8-flash'],
+  /* ✅ v10.12 — KADO + CLOUDFLARE (« Claudfare » du propriétaire) entrent EN
+     COURSE : les deux sont OpenAI-compatibles avec image_url (sondés en
+     direct le 21/12/2026 — vision OK), quotas journaliers généreux, et
+     changent l'échelle du service (500 élèves) sans dépendre d'un seul
+     fournisseur. Le premier lecteur utile gagne toujours. */
+  kado: ['kado'],
+  cloudflare: ['@cf/meta/llama-4-scout-17b-16e-instruct'],
   openrouter: [
     'google/gemma-4-31b-it:free',
     'nvidia/nemotron-3.5-super-vl:free',
@@ -81,6 +88,16 @@ const RACE_SET = {
    TOUS 404) : le nom qui marche aujourd'hui est gemini-3.8-flash (le défaut
    de l'analyse api/progress.js — les analyses réussissent dessus). */
 const GEMINI_MODELS = ['gemini-3.8-flash', 'gemini-flash-latest', 'gemini-2.5-flash', 'gemini-2.0-flash'];
+/* ✅ v10.12 — relais séquentiels KADO + CLOUDFLARE (texte ET vision) */
+const KADO_VISION = ['kado'];
+const CF_VISION = [
+  '@cf/meta/llama-4-scout-17b-16e-instruct',
+  '@cf/meta/llama-3.2-11b-vision-instruct',
+];
+const KADO_CHAT_URL = 'https://api.kado.so/v1/chat/completions';
+const CF_CHAT_URL = process.env.CLOUDFLARE_API_KEY && process.env.CLOUDFLARE_ACCOUNT_ID
+  ? 'https://api.cloudflare.com/client/v4/accounts/' + process.env.CLOUDFLARE_ACCOUNT_ID + '/ai/v1/chat/completions'
+  : null;
 const OR_VISION = [
   'particle-ai/particle-1:free',
   'google/gemma-4-26b-a4b-it:free',
@@ -206,7 +223,7 @@ async function httpJson(url, body, headers, timeoutMs, externalCtrl) {
 }
 
 /* Fournisseurs morts (clé invalide) — évite de retenter à chaque appel */
-const dead = { openrouter: false, gemini: false, groq: false };
+const dead = { openrouter: false, gemini: false, groq: false, kado: false, cloudflare: false };
 
 /* ✅ v10.1 — DIAGNOSTIC PAR APPEL : chaque essai (course + secours) note son
    résultat (code HTTP ou « err ») dans ce tableau. En cas d'échec total, la
@@ -288,7 +305,10 @@ function geminiBody(parts, maxTok) {
   };
 }
 function chatBody(parts, maxTok, model) {
-  return { model, max_tokens: maxTok, temperature: 0.2, messages: [{ role: 'user', content: parts }] };
+  const b = { model, max_tokens: maxTok, temperature: 0.2, messages: [{ role: 'user', content: parts }] };
+  /* ✅ v10.12 — Kado exige un identifiant d'app non-PII */
+  if (model === 'kado') b.safety_identifier = 'arvexa-school';
+  return b;
 }
 
 /* ═══ ✅ v9.00 — LA COURSE PARALLÈLE ═══
@@ -340,7 +360,47 @@ async function raceVision(parts, maxTok, tried) {
     addRacer('gemini', 'gemini:' + model, p, ctrl);
   }
 
-  /* 2) OpenRouter — Qwen2.5-VL-72B et Gemma-3-27B (manuscrit ET imprimé) */
+  /* ✅ v10.12 — 2) KADO — grand tampon gratuit (vision image_url, JSON ok) */
+  if (!dead.kado && process.env.KADO_API_KEY) {
+    const ctrl = new AbortController();
+    const model = RACE_SET.kado[0];
+    const p = (async () => {
+      const r = await httpJson(
+        KADO_CHAT_URL,
+        chatBody(parts, maxTok, model),
+        { Authorization: 'Bearer ' + process.env.KADO_API_KEY },
+        RACE_WINDOW_MS, ctrl);
+      const text = openAiText(r);
+      if (r.status === 200 && text && !looksUseless(text)) return { provider: 'kado', text };
+      diagNote('race', 'kado', { status: r.status, empty: r.status === 200 });
+      tried['kado:' + model] = r.status;
+      if (r.status === 401 || r.status === 403) dead.kado = true;
+      return null;
+    })();
+    addRacer('kado', 'kado:' + model, p, ctrl);
+  }
+
+  /* ✅ v10.12 — 3) CLOUDFLARE WORKERS AI — llama-4-scout (vision rapide) */
+  if (!dead.cloudflare && CF_CHAT_URL && process.env.CLOUDFLARE_API_KEY) {
+    const ctrl = new AbortController();
+    const model = RACE_SET.cloudflare[0];
+    const p = (async () => {
+      const r = await httpJson(
+        CF_CHAT_URL,
+        chatBody(parts, maxTok, model),
+        { Authorization: 'Bearer ' + process.env.CLOUDFLARE_API_KEY },
+        RACE_WINDOW_MS, ctrl);
+      const text = openAiText(r);
+      if (r.status === 200 && text && !looksUseless(text)) return { provider: 'cloudflare/' + model.split('/').pop(), text };
+      diagNote('race', 'cloudflare/' + model, { status: r.status, empty: r.status === 200 });
+      tried['cloudflare:' + model] = r.status;
+      if (r.status === 401 || r.status === 403) dead.cloudflare = true;
+      return null;
+    })();
+    addRacer('cloudflare', 'cloudflare:' + model, p, ctrl);
+  }
+
+  /* 4) OpenRouter — Qwen2.5-VL-72B et Gemma-3-27B (manuscrit ET imprimé) */
   if (!dead.openrouter && process.env.OPENROUTER_API_KEY) {
     for (const model of RACE_SET.openrouter) {
       const ctrl = new AbortController();
@@ -361,7 +421,7 @@ async function raceVision(parts, maxTok, tried) {
     }
   }
 
-  /* 3) Groq — Llama-4-Scout (ultra rapide, bon sur l'imprimé et manuscrit net) */
+  /* 5) Groq — Llama-4-Scout (ultra rapide, bon sur l'imprimé et manuscrit net) */
   if (!dead.groq && process.env.GROQ_API_KEY) {
     const ctrl = new AbortController();
     const model = RACE_SET.groq[0];
@@ -432,7 +492,7 @@ async function generate(mode, v) {
   /* ✅ v10.9b — dead est RÉINITIALISÉ à CHAQUE requête : l'ancien flag
      module-scope ne repartait jamais (un 401/403 ponctuel mettait un
      fournisseur à la terre pour toute la vie de l'instance chaude). */
-  dead.openrouter = false; dead.gemini = false; dead.groq = false;
+  dead.openrouter = false; dead.gemini = false; dead.groq = false; dead.kado = false; dead.cloudflare = false;
   const parts = partsFor(mode, v);
   /* ✅ v10.9 — 4500 pour l'OCR : une page manuscrite dense va jusqu'à ~500
      mots + instruction anti-« ... » (les [illisible] comptent) — 3000 tronquait
@@ -483,6 +543,66 @@ async function generate(mode, v) {
         if (r.status === 429 || r.status >= 500) { await sleep(RETRY_BACKOFF_MS); continue; }
         break; /* modèle indisponible → modèle suivant */
       }
+    }
+  }
+
+  /* ✅ v10.12 — KADO (secours séquentiel) — le grand tampon gratuit */
+  if (!dead.kado && process.env.KADO_API_KEY && left() > 5000) {
+    for (const model of KADO_VISION) {
+      if (triedModel('kado', model)) continue;
+      if (left() < 4000) break;
+      for (let tries = 0; tries < 2; tries++) {
+        const r = await attempt(() => httpJson(
+          KADO_CHAT_URL,
+          chatBody(parts, maxTok, model),
+          { Authorization: 'Bearer ' + process.env.KADO_API_KEY },
+          Math.min(PROVIDER_TIMEOUT_MS, left())));
+        if (r.status === 200 && r.data && r.data.choices && r.data.choices[0]) {
+          const text = openAiText(r);
+          if (text && !looksUseless(text)) { __diag.cur = null; return { provider: 'kado/' + model, text }; }
+          diagNote('fallback', 'kado/' + model, { status: r.status, empty: true });
+          break;
+        }
+        diagNote('fallback', 'kado/' + model, { status: r.status });
+        if (r.status === 401 || r.status === 403) { dead.kado = true; break; }
+        if (r.status === 429 || r.status >= 500 || r.status === 0) {
+          if (left() < 4000) break;
+          await sleep(RETRY_BACKOFF_MS);
+          continue;
+        }
+        break;
+      }
+      if (dead.kado) break;
+    }
+  }
+
+  /* ✅ v10.12 — CLOUDFLARE WORKERS AI (secours séquentiel, vision) */
+  if (!dead.cloudflare && CF_CHAT_URL && process.env.CLOUDFLARE_API_KEY && left() > 5000) {
+    for (const model of CF_VISION) {
+      if (triedModel('cloudflare', model)) continue;
+      if (left() < 4000) break;
+      for (let tries = 0; tries < 2; tries++) {
+        const r = await attempt(() => httpJson(
+          CF_CHAT_URL,
+          chatBody(parts, maxTok, model),
+          { Authorization: 'Bearer ' + process.env.CLOUDFLARE_API_KEY },
+          Math.min(PROVIDER_TIMEOUT_MS, left())));
+        if (r.status === 200 && r.data && r.data.choices && r.data.choices[0]) {
+          const text = openAiText(r);
+          if (text && !looksUseless(text)) { __diag.cur = null; return { provider: 'cloudflare/' + model.split('/').pop(), text }; }
+          diagNote('fallback', 'cloudflare/' + model, { status: r.status, empty: true });
+          break;
+        }
+        diagNote('fallback', 'cloudflare/' + model, { status: r.status });
+        if (r.status === 401 || r.status === 403) { dead.cloudflare = true; break; }
+        if (r.status === 429 || r.status >= 500 || r.status === 0) {
+          if (left() < 4000) break;
+          await sleep(RETRY_BACKOFF_MS);
+          continue;
+        }
+        break;
+      }
+      if (dead.cloudflare) break;
     }
   }
 
@@ -657,6 +777,37 @@ async function generateChat(v) {
         if (text) return { provider: 'openrouter/' + model.split('/')[1], text };
       }
       if (r.status === 401 || r.status === 403) { dead.openrouter = true; break; }
+    }
+  }
+
+  /* ✅ v10.12 — Relais KADO (texte, chat kit) — grand tampon gratuit */
+  if (!dead.kado && process.env.KADO_API_KEY && left() > 3000) {
+    const r = await attempt(() => httpJson(
+      KADO_CHAT_URL,
+      { model: 'kado', max_tokens: 900, temperature: 0.6, messages, safety_identifier: 'arvexa-school' },
+      { Authorization: 'Bearer ' + process.env.KADO_API_KEY },
+      Math.min(PROVIDER_TIMEOUT_MS, left())));
+    if (r.status === 200 && r.data && r.data.choices && r.data.choices[0]) {
+      const text = ((r.data.choices[0].message || {}).content || '').trim();
+      if (text) return { provider: 'kado', text };
+    }
+    if (r.status === 401 || r.status === 403) dead.kado = true;
+  }
+
+  /* ✅ v10.12 — Relais CLOUDFLARE (texte, chat kit) */
+  if (!dead.cloudflare && CF_CHAT_URL && process.env.CLOUDFLARE_API_KEY && left() > 3000) {
+    for (const model of ['@cf/meta/llama-3.3-70b-instruct-fp8-fast', '@cf/openai/gpt-oss-120b', '@cf/qwen/qwen3.8-27b']) {
+      if (left() < 3000) break;
+      const r = await attempt(() => httpJson(
+        CF_CHAT_URL,
+        { model, max_tokens: 900, temperature: 0.6, messages },
+        { Authorization: 'Bearer ' + process.env.CLOUDFLARE_API_KEY },
+        Math.min(PROVIDER_TIMEOUT_MS, left())));
+      if (r.status === 200 && r.data && r.data.choices && r.data.choices[0]) {
+        const text = ((r.data.choices[0].message || {}).content || '').trim();
+        if (text) return { provider: 'cloudflare', text };
+      }
+      if (r.status === 401 || r.status === 403) { dead.cloudflare = true; break; }
     }
   }
 

@@ -8607,7 +8607,7 @@ function acAnalysisScreenHtml() {
     </div>
     <div class="pct-bar"><div class="pct-bar-fill" id="acBarFill" style="width:0%"></div></div>
     <div class="ac-steps" style="margin-top:14px;">${rows}</div>
-    <div class="extract-lock-note"><i class="fas fa-lock"></i><span>Analyse en cours — <b>la page se débloque automatiquement</b> quand ton résumé est prêt. Ne quitte pas : rien ne sera perdu.</span></div>
+    <div class="extract-lock-note"><i class="fas fa-wand-magic-sparkles"></i><span>Analyse en cours — <b>tu peux fermer cette fenêtre et naviguer librement</b> : le travail continue, et ta section s'ouvrira <b>toute seule</b> dès qu'elle est prête (la pastille de progression te suit partout).</span></div>
   `;
 }
 
@@ -9575,9 +9575,21 @@ function openAddCourseModal(context) {
        résumé » + ouverture directe de la section existante. Le texte saisi
        reste dans le brouillon si l'élève choisit « Plus tard ». */
     try {
-      const dup = await findDuplicateSection(rawInput);
+      /* ✅ v10.12 — la vérification de doublon est bornée à 6 s : jamais de
+         bouton « chargé » qui traîne pendant une lecture lente de la file. */
+      const dup = await Promise.race([
+        findDuplicateSection(rawInput),
+        new Promise((r) => setTimeout(() => r(null), 6000))
+      ]);
       if (dup) {
         if (submitBtn) { submitBtn.disabled = false; submitBtn.classList.remove('loading'); }
+        /* ✅ v10.12 — FIN DU GEL : la modale se FERME d'abord, PUIS le message
+           « Cours déjà résumé » arrive, propre, au-dessus de la page. Plus
+           jamais une modale figée avec la réponse en dessous. */
+        try { stopAcDictation(); } catch (e0) {}
+        closeModal();
+        __isAddCourseModalOpen = false;
+        acPillUpdate();
         offerExistingSection(dup);
         return;
       }
@@ -9630,10 +9642,13 @@ function openAddCourseModal(context) {
       acQueueUpsert({ id: acJob.qid, status: 'analysee', text: rawInput });
     }
     acPillEnsure();
-    /* ✅ v8.89 — la page est VERROUILLÉE pendant toute l'analyse : les
-       étapes vivent à l'écran, rien ne peut les couper (fiabilité, zéro
-       requête gaspillée) — tout se débloque automatiquement à la fin. */
-    acLockSet(true);
+    /* ✅ v10.12 — MODALE NON BLOQUANTE (demande du propriétaire : « le modèle
+       reste bloqué donc il ne va jamais se fermer jusqu'à la fin — rends la
+       navigation plus fluide, sans blocage »). L'analyse vit SERVEUR (fetch
+       keepalive) : l'élève peut fermer la fenêtre et naviguer librement — la
+       pastille prend le relais, et la section s'ouvre toute seule à la fin.
+       Le verrou dure reste réservé aux EXTRACTIONS (travail sur l'appareil). */
+    acLockSet(false);
     acJobWatchdogArm(4 * 60 * 1000);
     acBody.innerHTML = acAnalysisScreenHtml();
     acAnalysisBegin();
@@ -9715,10 +9730,12 @@ function openAddCourseModal(context) {
       acAnalysisStop();
       acJobStop();
       try { if (window.ARVEXAWakeLock) window.ARVEXAWakeLock.release('analyse'); } catch (err) {}
-      acLockSet(false); // ✅ v8.89 — l'écran se débloque, l'élève relance
-      closeModal();
-      __isAddCourseModalOpen = false;
-      acPillUpdate();
+      acLockSet(false);
+      /* ✅ v10.12 — fluidité : si l'élève a fermé la modale et navigué, on ne
+         la REFORCE PAS à l'écran — un message calme suffit, son texte est
+         gardé (file + brouillon), il relance en un tap. */
+      const wasOpen = __isAddCourseModalOpen;
+      if (wasOpen) { closeModal(); __isAddCourseModalOpen = false; acPillUpdate(); }
       // ✅ v8.41 — échec de l'analyse : l'entrée repasse « Prêt » (texte intact),
       // l'élève relance en un tap depuis la file ou la modale rouverte.
       if (qid || acJob.qid) acQueueUpsert({ id: qid || acJob.qid, status: 'done', text: rawInput });
@@ -9730,16 +9747,14 @@ function openAddCourseModal(context) {
         // hors cahier) : message clair + SA saisie est retrouvée pour correction.
         window.__acResumeText = rawInput;
         showToast(e.message || 'Ce contenu ne ressemble pas à un cours', 'error', 7000);
-        __isAddCourseModalOpen = false;
-        openAddCourseModal(isSectionCtx ? submitCtx : undefined);
+        if (wasOpen) openAddCourseModal(isSectionCtx ? submitCtx : undefined);
       } else {
         // ✅ v8.40 — RIEN n'est perdu : la saisie de l'élève est retrouvée dans
         // la modale, il relance en un tap (les pannes passagères sont déjà
         // absorbées par la chaîne IA robuste côté serveur).
         window.__acResumeText = rawInput;
         showToast(e.message || 'Analyse impossible — ton texte est gardé, réessaie', 'error', 6000);
-        __isAddCourseModalOpen = false;
-        openAddCourseModal(isSectionCtx ? submitCtx : undefined);
+        if (wasOpen) openAddCourseModal(isSectionCtx ? submitCtx : undefined);
       }
     }
   }

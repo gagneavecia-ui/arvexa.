@@ -46,9 +46,9 @@
 //     rechargement silencieux géré par register-sw.js.
 // ================================================================
 
-let SW_VERSION = 'arvexa-fast-v10.13';
+let SW_VERSION = 'arvexa-fast-v10.14';
 
-const PRECACHE = 'arvexa-precache-v10.12';
+const PRECACHE = 'arvexa-precache-v10.14';
 
 /* Fichiers essentiels précachés à l'installation (petits, rapides) */
 const CORE_ASSETS = [
@@ -75,7 +75,9 @@ const CORE_ASSETS = [
   'exam-date.js',
   'arvexa-refresh.js',
   'arvexa-extract-tracker.js',
-  'arvexa-paywall.js'
+  'arvexa-paywall.js',
+  'arvexa-sync.js',   /* ✅ v10.14 — sync Firebase progressions (page Résumé = draft) */
+  'arvx-ai.js'        /* ✅ v10.14 — kit IA ARVX (OCR PDF/photos du Résumé = draft) */
 ];
 
 /* ✅ v10.1 — LES PAGES A→Z : chaque page du site est précachée à

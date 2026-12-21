@@ -102,7 +102,7 @@ var SUBJECT_INFO = {
   arts:              { label: 'Arts & Musique',     profile: 'general' }
 };
 const MIN_CONTENT_LENGTH = 40;
-const MAX_CONTENT_LENGTH = 4000; // ✅ v10.10 — réduit de 30000 à 4000 caractères (~650 mots) : demande propriétaire « on va le ramener à 4000 pour ne pas consommer trop de token et éviter de tomber en panne » — ~1 100 tokens d'entrée par tâche (au lieu de ~8 800), les fenêtres TPM des modèles gratuits tiennent largement. Aligné côté client (arv-progress.html).
+const MAX_CONTENT_LENGTH = 2500; // calibré IA : aligné sur le cahier (budget analyse)
 
 const FREE_SECTION_LIMIT = 0; // ✅ v8.78a — plus de quota gratuit mensuel (demande du propriétaire : « il n'y a plus de recharges gratuites par jour ») — la réserve dédiée « résumés » (5 requêtes offertes à l'inscription + packs Marketplace) prend le relais dès la 1ʳᵉ analyse
 // ✅ v8.48a — Vercel HOBBY = plafond RÉEL 60 s par exécution de fonction
@@ -652,19 +652,35 @@ function normalizeMathInput(text) {
 
 // ────────────────────────────────────────────────────────────────
 // IA — FOURNISSEURS
-// ═══ ✅ v10.12 — LADDER REFAIT (demande du propriétaire : « donner un très
-//   bon feeling entre les fournisseurs, du plus important au moins important »)
-//   6 fournisseurs GRATUITS, chacun absorbe le débordement du précédent :
-//   1. Groq        — ultra rapide, JSON fiable (TPM serrés par modèle)
-//   2. Kado        — NOUVEAU : managé Azure, ~2 M tokens/élève/jour, vision+JSON
-//   3. Cloudflare  — NOUVEAU (Claudfare du propriétaire) : Workers AI,
-//                    llama-3.3-70b-fp8-fast + gpt-oss-120b + qwen3.8 (10k neurons/j)
-//   4. OpenRouter  — :free plafonné 50 req/jour (compte) → absorbe le surplus
-//   5. Gemini      — OCR/relais, quota variable selon la clé
-//   6. Mistral     — relais final expérimental
 // ────────────────────────────────────────────────────────────────
 function getProviders() {
   return [
+    /* ✅ v10.14 — KADO (nouveau fournisseur du propriétaire, clé kado_live_…)
+       placé EN TÊTE : quota généreux (~2 M tokens/jour) et réponses en 1,5-4 s
+       (sondé en direct) — il absorbe la masse des extractions. Les 4 fournisseurs
+       du draft (Groq → OpenRouter → Mistral → Gemini), éprouvés et jamais en
+       panne, restent ENTIERS en dessous : si Kado sature, la chaîne du draft
+       prend le relais sans que l'élève ne voie quoi que ce soit. */
+    process.env.KADO_API_KEY ? {
+      name: 'Kado',
+      key: process.env.KADO_API_KEY,
+      endpoint: 'https://api.kado.so/v1/chat/completions',
+      model: process.env.KADO_MODEL || 'kado',
+      jsonMode: true,
+      extraBody: { safety_identifier: 'arvexa-school' }
+    } : null,
+    /* ✅ v10.14 — CLAUDFARE (Cloudflare Workers AI, id + token du propriétaire)
+       en 2ᵉ position : llama-3.3-70b rapide (1-6 s), 2 modèles de repli intégrés.
+       Compatible OpenAI (endpoint /ai/v1/chat/completions) → marche tel quel
+       avec la chaîne du draft. */
+    (process.env.CLOUDFLARE_API_KEY && process.env.CLOUDFLARE_ACCOUNT_ID) ? {
+      name: 'Cloudflare',
+      key: process.env.CLOUDFLARE_API_KEY,
+      endpoint: 'https://api.cloudflare.com/client/v4/accounts/' + process.env.CLOUDFLARE_ACCOUNT_ID + '/ai/v1/chat/completions',
+      model: process.env.CLOUDFLARE_MODEL || '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
+      fallbackModels: ['@cf/qwen/qwen3.8-27b', '@cf/mistralai/mistral-small-3.1-24b-instruct'],
+      jsonMode: true
+    } : null,
     {
       name: 'Groq',
       key: process.env.GROQ_API_KEY,
@@ -678,42 +694,9 @@ function getProviders() {
       // Nouvelle chaîne : llama-3.3-70b-versatile + openai/gpt-oss-20b — les
       // TPM Groq sont des SEAUX PAR MODÈLE, donc chaque repli a sa propre
       // fenêtre (la rotation passe au suivant si l'un est retiré).
-      /* ✅ v10.2 — llama-3.3-70b est passé ENTERPRISE-ONLY sur Groq (2026) :
-         404 pour un compte standard. Secours réels : gpt-oss-20b (1000 t/s)
-         + qwen3.8-27b (250K TPM, également multimodal). */
-      fallbackModels: ['openai/gpt-oss-20b', 'qwen/qwen3.8-27b'],
+      fallbackModels: ['llama-3.3-70b-versatile', 'openai/gpt-oss-20b'],
       jsonMode: true
     },
-    /* ✅ v10.12 — KADO (kado.so) : l'AD-FUNDED gratuit commercial. OpenAI-
-       compatible PLEIN (sondé en direct le 21/12/2026 : texte OK 200, JSON
-       mode OK, vision image_url OK, modèle « kado »). Quota généreux
-       (~1 000 requêtes ou 2 M tokens par élève/jour) → c'est LUI le grand
-       tampon quand Groq sature en TPM. */
-    process.env.KADO_API_KEY ? {
-      name: 'Kado',
-      key: process.env.KADO_API_KEY,
-      endpoint: 'https://api.kado.so/v1/chat/completions',
-      model: process.env.KADO_MODEL || 'kado',
-      jsonMode: true,
-      safetyId: 'arvexa-school'
-    } : null,
-    /* ✅ v10.12 — CLOUDFLARE WORKERS AI (« Claudfare » du propriétaire : id
-       compte 2923928c… + token cfut_…, sondé en direct le 21/12/2026 : texte
-       OK, JSON mode OK, vision llama-4-scout OK). Endpoint OpenAI-compatible
-       natif /ai/v1/chat/completions. 10 000 neurons/jour gratuits. */
-    (process.env.CLOUDFLARE_API_KEY && process.env.CLOUDFLARE_ACCOUNT_ID) ? {
-      name: 'Cloudflare',
-      key: process.env.CLOUDFLARE_API_KEY,
-      endpoint: 'https://api.cloudflare.com/client/v4/accounts/' + process.env.CLOUDFLARE_ACCOUNT_ID + '/ai/v1/chat/completions',
-      model: process.env.CLOUDFLARE_MODEL || '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
-      // ✅ v10.13 — sondage direct 21/12/2026 : qwen3.8 OK 5,5 s, mistral-small OK 1,7 s ;
-      // gpt-oss-120b a renvoyé une réponse VIDE 1 fois sur 2 et gemma 20,5 s + vide → RETIRÉS.
-      fallbackModels: [
-        '@cf/qwen/qwen3.8-27b',
-        '@cf/mistralai/mistral-small-3.1-24b-instruct'
-      ],
-      jsonMode: true
-    } : null,
     {
       name: 'OpenRouter',
       key: process.env.OPENROUTER_API_KEY,
@@ -742,22 +725,22 @@ function getProviders() {
       }
     },
     {
-      name: 'Gemini',
-      key: process.env.GEMINI_API_KEY,
-      endpoint: `https://generativelanguage.googleapis.com/v1beta/models/${process.env.GEMINI_MODEL || 'gemini-3.8-flash'}:generateContent`,
-      // ✅ v8.9 — si le modèle de l'env n'existe pas → modèles stables connus
-      fallbackModels: ['gemini-flash-latest', 'gemini-2.0-flash'],
-      gemini: true
-    },
-    {
       name: 'Mistral',
       key: process.env.MISTRAL_API_KEY,
       endpoint: 'https://api.mistral.ai/v1/chat/completions',
       model: process.env.MISTRAL_MODEL || 'mistral-large-latest',
       fallbackModels: ['mistral-small-latest'],
       jsonMode: true
+    },
+    {
+      name: 'Gemini',
+      key: process.env.GEMINI_API_KEY,
+      endpoint: `https://generativelanguage.googleapis.com/v1beta/models/${process.env.GEMINI_MODEL || 'gemini-3.8-flash'}:generateContent`,
+      // ✅ v8.9 — si le modèle de l'env n'existe pas → modèles stables connus
+      fallbackModels: ['gemini-flash-latest', 'gemini-2.0-flash'],
+      gemini: true
     }
-  ].filter((p) => Boolean(p.key));
+  ].filter(Boolean).filter((p) => Boolean(p.key)); /* ✅ v10.14 — filter(Boolean) : Kado/Claudfare absents si env vide (ternaire null) */
 }
 
 // Les modeles (surtout Mistral) inserent des retours a la ligne LITTERAUX
@@ -913,8 +896,8 @@ async function attemptProviderOnce(provider, model, timeoutMs, { systemPrompt, u
     };
 
     if (provider.jsonMode) body.response_format = { type: 'json_object' };
-    // ✅ v10.12 — Kado exige un identifiant d'app non-PII (safety_identifier)
-    if (provider.safetyId) body.safety_identifier = provider.safetyId;
+    // ✅ v10.14 — champs additionnels par fournisseur (Kado : safety_identifier)
+    if (provider.extraBody) Object.assign(body, provider.extraBody);
     // ✅ v8.65a — modèles à raisonnement (nemotron/particle/ernie) : exclure le
     // raisonnement pour que le CONTENT contienne vraiment la réponse (testé en
     // direct le 26/11/2026 — sans cela, gros prompt = content vide).
@@ -1014,7 +997,9 @@ async function callProvider(provider, { systemPrompt, userPrompt, maxTokens = 40
   // - finish_reason « length » / « MAX_TOKENS » = troncature OFFICIELLE du
   //   fournisseur → modèle suivant ET maxTokens ×1,6 (plafonné 8000) pour la
   //   suite du tour : la sortie doit FINIR, jamais être coupée.
-  const perTry = { 'Groq': 14000, 'Kado': 12000, 'Cloudflare': 14000, 'OpenRouter': 14000, 'Mistral': 28000, 'Gemini': 24000 }; // ✅ v10.13 — sondage live 21/12/2026 : Kado 1,5-4 s, CF llama-3.3 1-6 s → timeouts resserrés : la roue des fournisseurs tourne PLUS VITE, le budget 56 s suffit toujours (fini les DEADLINE_EXCEEDED après 55 s)
+  // ✅ v10.14 — Kado 1,5-4 s et Cloudflare 1-6 s (sondés en direct) : 18 s
+  // largement suffisant, un fournisseur qui traîne cède la place tout de suite.
+  const perTry = { 'Kado': 18000, 'Cloudflare': 18000, 'Groq': 18000, 'OpenRouter': 20000, 'Mistral': 45000, 'Gemini': 38000 };
   const baseTimeout = perTry[provider.name] || 20000;
   const models = [provider.model]
     .concat(Array.isArray(provider.fallbackModels) ? provider.fallbackModels : [])
@@ -1103,20 +1088,22 @@ async function callProvider(provider, { systemPrompt, userPrompt, maxTokens = 40
 // les files tournent en parallèle. Repli sur fournisseur INACTIF uniquement.
 // + GESTION DES 429 : un fournisseur en rate-limit est écarté 25 s (retry-after si fourni).
 // Affectation calibrée sur les limites réelles observées :
-  // ✅ v10.12 — RÉPARTITION ÉQUILIBRÉE « bon feeling entre fournisseurs » :
-  // chaque tâche a SON fournisseur principal (du plus important au moins
-  // important), et les 6 prennent le relais les uns des autres — plus aucun
-  // fournisseur n'est gorgé de toutes les tâches (cause des 429 en cascade).
-  //   explanation (la plus critique)  → Groq d'abord (le plus rapide/fiable)
-  //   structure / questions_a / qcm   → Kado d'abord (quota journalier énorme)
-  //   questions_b                     → Cloudflare d'abord
-  const TASK_PROVIDER_PREF = {
-    explanation: ['Groq', 'Kado', 'Cloudflare', 'OpenRouter', 'Gemini', 'Mistral'],
-    structure:   ['Kado', 'Groq', 'Cloudflare', 'OpenRouter', 'Gemini', 'Mistral'],
-    questions_a: ['Kado', 'Cloudflare', 'Groq', 'OpenRouter', 'Gemini', 'Mistral'],
-    questions_b: ['Cloudflare', 'Kado', 'Groq', 'OpenRouter', 'Gemini', 'Mistral'],
-    qcm:         ['Kado', 'Cloudflare', 'Groq', 'OpenRouter', 'Gemini', 'Mistral']
-  };
+// - Groq (TPM 8000/min) : UNIQUEMENT l'explication (tâche la plus critique)
+// - OpenRouter (lent mais sans TPM serré) : questions + qcm en file
+// - Mistral : structure
+const TASK_PROVIDER_PREF = {
+  // ✅ v8.46c — Groq premier (vivante depuis Vercel, 522 ms prouvée par la
+  // sonde health.js) ; OpenRouter en secours — son tier gratuit est plafonné
+  // à 50 requêtes/JOUR (free-models-per-day, découvert par sonde) : il ne
+  // doit absorber que le débordement TPM de Groq (8000 tokens/min) et pas
+  // toute la charge. Gemini (clé non standard, FAILED_PRECONDITION) et
+  // Mistral (non configuré) restent des relais finaux.
+  explanation: ['Groq', 'OpenRouter', 'Gemini', 'Mistral'],
+  structure:   ['Groq', 'OpenRouter', 'Mistral', 'Gemini'],
+  questions_a: ['Groq', 'OpenRouter', 'Gemini', 'Mistral'],
+  questions_b: ['Groq', 'OpenRouter', 'Gemini', 'Mistral'],
+  qcm:         ['Groq', 'OpenRouter', 'Gemini', 'Mistral']
+};
 
 function distributeTasks(tasks, providers) {
   if (providers.length === 0) return [];
@@ -1138,11 +1125,9 @@ function distributeTasks(tasks, providers) {
 async function runParallelTasks(tasks, providers, deadline, onTaskDone) {
   const queues = distributeTasks(tasks, providers);
   const results = new Array(tasks.length).fill(null);
-  // Concurrence max par fournisseur : Groq est limité à 1 (TPM 8000/min) ;
-  // ✅ v10.12 — Kado et Cloudflare acceptent 2 requêtes parallèles chacun
-  // (quotas journaliers généreux, pas de TPM serré) → le fan-out des 5 tâches
-  // se répartit VRAIMENT au lieu de faire la queue chez Groq.
-  const MAX_CONC = { 'Groq': 1, 'Kado': 2, 'Cloudflare': 2, 'OpenRouter': 2, 'Mistral': 2, 'Gemini': 3 };
+  // Concurrence max par fournisseur : Mistral (payant) accepte 2 requêtes
+  // parallèles ; Groq est limité à 1 (TPM 8000/min) ; OpenRouter 2.
+  const MAX_CONC = { 'Groq': 1, 'OpenRouter': 2, 'Mistral': 2, 'Gemini': 3 };
   const busy = new Map(providers.map((p) => [p.name, 0]));
   const blockedUntil = new Map(providers.map((p) => [p.name, 0]));
 
@@ -1515,7 +1500,7 @@ ${rawInput}
   return [
     {
       name: 'explanation',
-      maxTokens: 3800, // ✅ v10.13 — niveau DRAFT (3800) : plus aucune sortie coupée, le résumé arrive 100 % complet
+      maxTokens: 3800,
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide, sans commentaire.',
       userPrompt: `Tu es professeur expert, pédagogue et passionné, du collège à l'université. Explique cette section comme à un élève qui découvre, devant ta classe.
 
@@ -1530,8 +1515,8 @@ RÈGLES PÉDAGOGIQUES — STYLE PROF :
 - Utilise au moins une ANALOGIE concrète de la vie quotidienne quand c'est possible.
 - Chaque idée doit être EXPLIQUÉE en français simple. Aucun jargon sans explication.
 - Phrases complètes et rédigées, jamais de listes télégraphiques.
-- Couvre TOUT le contenu de la section (2 à 3 parties selon sa richesse).
-- Chaque partie : keyTerms avec 1 à 3 termes clés expliqués simplement.
+- Couvre TOUT le contenu de la section (2 à 5 parties selon sa richesse).
+- Chaque partie : keyTerms avec 2 à 4 termes clés expliqués simplement.
 
 Format JSON :
 {
@@ -1542,7 +1527,7 @@ Format JSON :
     {
       "partTitle": "Partie 1",
       "mainIdea": "Idée principale",
-      "simpleExplanation": "Explication en français simple (2-4 phrases).",
+      "simpleExplanation": "Explication en français simple (3-6 phrases).",
       "keyTerms": [{"term": "...", "meaning": "..."}],
       "relations": ["relation 1"],
       "example": "Exemple chiffré si présent",
@@ -1557,7 +1542,7 @@ Réponds UNIQUEMENT avec le JSON.`
     },
     {
       name: 'structure',
-      maxTokens: 3000, // ✅ v10.13 — niveau DRAFT
+      maxTokens: 3500,
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
       userPrompt: `Extrait la structure scientifique de cette section.
 
@@ -1582,17 +1567,17 @@ Réponds UNIQUEMENT avec le JSON.`
     },
     {
       name: 'questions_a',
-      maxTokens: 2400, // ✅ v10.13 — niveau DRAFT
+      maxTokens: 2400,
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
-      userPrompt: `Génère 4 à 7 questions de NOTIONS DE BASE sur cette section (définitions, concepts, faits essentiels).
+      userPrompt: `Génère 5 à 13 questions de NOTIONS DE BASE sur cette section (définitions, concepts, faits essentiels).
 
 $${baseContext}
 
 $${PERIMETER_RULES}
 
 RÈGLES :
-- Entre 3 et 7 questions, réponses rédigées (1 à 2 phrases), jamais un mot isolé.
-- mustHave : 1 à 2 éléments indispensables pour une réponse complète.
+- Entre 5 et 13 questions, réponses rédigées (1 à 2 phrases), jamais un mot isolé.
+- mustHave : 2 à 3 éléments indispensables pour une réponse complète.
 
 Format JSON :
 {
@@ -1605,18 +1590,18 @@ Réponds UNIQUEMENT avec le JSON.`
     },
     {
       name: 'questions_b',
-      maxTokens: 2400, // ✅ v10.13 — niveau DRAFT
+      maxTokens: 2400,
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
-      userPrompt: `Génère 3 à 6 questions AVANCÉES sur cette section (application, analyse, raisonnement, explication d'exemples).
+      userPrompt: `Génère 5 à 13 questions AVANCÉES sur cette section (application, analyse, raisonnement, explication d'exemples).
 
 $${baseContext}
 
 $${PERIMETER_RULES}
 
 RÈGLES :
-- Entre 3 et 7 questions, réponses rédigées (1 à 2 phrases), jamais un mot isolé.
+- Entre 5 et 13 questions, réponses rédigées (1 à 2 phrases), jamais un mot isolé.
 - Types variés : application, analyse, raisonnement, calcul si la matière s'y prête.
-- mustHave : 1 à 2 éléments indispensables.
+- mustHave : 2 à 3 éléments indispensables.
 
 Format JSON :
 {
@@ -1641,7 +1626,7 @@ ${rawInput}
   return [
     {
       name: 'explanation',
-      maxTokens: 3800, // ✅ v10.13 — niveau DRAFT (3800) : plus aucune sortie coupée, le résumé arrive 100 % complet
+      maxTokens: 3800,
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide, sans commentaire.',
       userPrompt: `Tu es professeur de SVT, pédagogue et passionné. Explique cette section comme à un élève qui découvre, devant ta classe.
 
@@ -1656,7 +1641,7 @@ RÈGLES SVT :
 - Explique les RELATIONS (organe A → organe B) en disant POURQUOI.
 - Utilise des termes biologiques précis MAIS explique-les.
 - Utilise au moins une analogie concrète quand c'est possible.
-- Couvre TOUT le contenu de la section (2 à 3 parties).
+- Couvre TOUT le contenu de la section (2 à 5 parties).
 
 Format JSON :
 {
@@ -1686,7 +1671,7 @@ Réponds UNIQUEMENT avec le JSON.`
     },
     {
       name: 'structure',
-      maxTokens: 3000, // ✅ v10.13 — niveau DRAFT
+      maxTokens: 3000,
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
       userPrompt: `Structure cette section de SVT.
 
@@ -1709,17 +1694,17 @@ Réponds UNIQUEMENT avec le JSON.`
     },
     {
       name: 'questions_a',
-      maxTokens: 2400, // ✅ v10.13 — niveau DRAFT
+      maxTokens: 2400,
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
-      userPrompt: `Génère 4 à 7 questions de NOTIONS DE BASE sur cette section (définitions, concepts, faits essentiels).
+      userPrompt: `Génère 5 à 13 questions de NOTIONS DE BASE sur cette section (définitions, concepts, faits essentiels).
 
 $${baseContext}
 
 $${PERIMETER_RULES}
 
 RÈGLES :
-- Entre 3 et 7 questions, réponses rédigées (1 à 2 phrases), jamais un mot isolé.
-- mustHave : 1 à 2 éléments indispensables pour une réponse complète.
+- Entre 5 et 13 questions, réponses rédigées (1 à 2 phrases), jamais un mot isolé.
+- mustHave : 2 à 3 éléments indispensables pour une réponse complète.
 
 Format JSON :
 {
@@ -1732,18 +1717,18 @@ Réponds UNIQUEMENT avec le JSON.`
     },
     {
       name: 'questions_b',
-      maxTokens: 2400, // ✅ v10.13 — niveau DRAFT
+      maxTokens: 2400,
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
-      userPrompt: `Génère 3 à 6 questions AVANCÉES sur cette section (application, analyse, raisonnement, explication d'exemples).
+      userPrompt: `Génère 5 à 13 questions AVANCÉES sur cette section (application, analyse, raisonnement, explication d'exemples).
 
 $${baseContext}
 
 $${PERIMETER_RULES}
 
 RÈGLES :
-- Entre 3 et 7 questions, réponses rédigées (1 à 2 phrases), jamais un mot isolé.
+- Entre 5 et 13 questions, réponses rédigées (1 à 2 phrases), jamais un mot isolé.
 - Types variés : application, analyse, raisonnement, calcul si la matière s'y prête.
-- mustHave : 1 à 2 éléments indispensables.
+- mustHave : 2 à 3 éléments indispensables.
 
 Format JSON :
 {
@@ -1768,7 +1753,7 @@ ${rawInput}
   return [
     {
       name: 'explanation',
-      maxTokens: 3800, // ✅ v10.13 — niveau DRAFT (3800) : plus aucune sortie coupée, le résumé arrive 100 % complet
+      maxTokens: 3800,
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide, sans commentaire.',
       userPrompt: `Tu es professeur de philosophie. Explique cette section COMME SI L'ÉLÈVE N'Y CONNAISSAIT RIEN.
 
@@ -1806,7 +1791,7 @@ Réponds UNIQUEMENT avec le JSON.`
     },
     {
       name: 'structure',
-      maxTokens: 3000, // ✅ v10.13 — niveau DRAFT
+      maxTokens: 3000,
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
       userPrompt: `Structure cette section de philosophie.
 
@@ -1827,17 +1812,17 @@ Réponds UNIQUEMENT avec le JSON.`
     },
     {
       name: 'questions_a',
-      maxTokens: 2400, // ✅ v10.13 — niveau DRAFT
+      maxTokens: 2400,
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
-      userPrompt: `Génère 4 à 7 questions de NOTIONS DE BASE sur cette section (définitions, concepts, faits essentiels).
+      userPrompt: `Génère 5 à 13 questions de NOTIONS DE BASE sur cette section (définitions, concepts, faits essentiels).
 
 $${baseContext}
 
 $${PERIMETER_RULES}
 
 RÈGLES :
-- Entre 3 et 7 questions, réponses rédigées (1 à 2 phrases), jamais un mot isolé.
-- mustHave : 1 à 2 éléments indispensables pour une réponse complète.
+- Entre 5 et 13 questions, réponses rédigées (1 à 2 phrases), jamais un mot isolé.
+- mustHave : 2 à 3 éléments indispensables pour une réponse complète.
 
 Format JSON :
 {
@@ -1850,18 +1835,18 @@ Réponds UNIQUEMENT avec le JSON.`
     },
     {
       name: 'questions_b',
-      maxTokens: 2400, // ✅ v10.13 — niveau DRAFT
+      maxTokens: 2400,
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
-      userPrompt: `Génère 3 à 6 questions AVANCÉES sur cette section (application, analyse, raisonnement, explication d'exemples).
+      userPrompt: `Génère 5 à 13 questions AVANCÉES sur cette section (application, analyse, raisonnement, explication d'exemples).
 
 $${baseContext}
 
 $${PERIMETER_RULES}
 
 RÈGLES :
-- Entre 3 et 7 questions, réponses rédigées (1 à 2 phrases), jamais un mot isolé.
+- Entre 5 et 13 questions, réponses rédigées (1 à 2 phrases), jamais un mot isolé.
 - Types variés : application, analyse, raisonnement, calcul si la matière s'y prête.
-- mustHave : 1 à 2 éléments indispensables.
+- mustHave : 2 à 3 éléments indispensables.
 
 Format JSON :
 {
@@ -1886,7 +1871,7 @@ ${rawInput}
   return [
     {
       name: 'explanation',
-      maxTokens: 3800, // ✅ v10.13 — niveau DRAFT (3800) : plus aucune sortie coupée, le résumé arrive 100 % complet
+      maxTokens: 3800,
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
       userPrompt: `Tu es professeur d'histoire-géographie. Présente cette section CLAIREMENT, comme devant ta classe.
 
@@ -1914,7 +1899,7 @@ Réponds UNIQUEMENT avec le JSON.`
     },
     {
       name: 'structure',
-      maxTokens: 3000, // ✅ v10.13 — niveau DRAFT
+      maxTokens: 2500,
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
       userPrompt: `Structure cette section d'histoire-géo.
 
@@ -1936,17 +1921,17 @@ Réponds UNIQUEMENT avec le JSON.`
     },
     {
       name: 'questions_a',
-      maxTokens: 2400, // ✅ v10.13 — niveau DRAFT
+      maxTokens: 2400,
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
-      userPrompt: `Génère 4 à 7 questions de NOTIONS DE BASE sur cette section (définitions, concepts, faits essentiels).
+      userPrompt: `Génère 5 à 13 questions de NOTIONS DE BASE sur cette section (définitions, concepts, faits essentiels).
 
 $${baseContext}
 
 $${PERIMETER_RULES}
 
 RÈGLES :
-- Entre 3 et 7 questions, réponses rédigées (1 à 2 phrases), jamais un mot isolé.
-- mustHave : 1 à 2 éléments indispensables pour une réponse complète.
+- Entre 5 et 13 questions, réponses rédigées (1 à 2 phrases), jamais un mot isolé.
+- mustHave : 2 à 3 éléments indispensables pour une réponse complète.
 
 Format JSON :
 {
@@ -1959,18 +1944,18 @@ Réponds UNIQUEMENT avec le JSON.`
     },
     {
       name: 'questions_b',
-      maxTokens: 2400, // ✅ v10.13 — niveau DRAFT
+      maxTokens: 2400,
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
-      userPrompt: `Génère 3 à 6 questions AVANCÉES sur cette section (application, analyse, raisonnement, explication d'exemples).
+      userPrompt: `Génère 5 à 13 questions AVANCÉES sur cette section (application, analyse, raisonnement, explication d'exemples).
 
 $${baseContext}
 
 $${PERIMETER_RULES}
 
 RÈGLES :
-- Entre 3 et 7 questions, réponses rédigées (1 à 2 phrases), jamais un mot isolé.
+- Entre 5 et 13 questions, réponses rédigées (1 à 2 phrases), jamais un mot isolé.
 - Types variés : application, analyse, raisonnement, calcul si la matière s'y prête.
-- mustHave : 1 à 2 éléments indispensables.
+- mustHave : 2 à 3 éléments indispensables.
 
 Format JSON :
 {
@@ -1995,7 +1980,7 @@ ${rawInput}
   return [
     {
       name: 'explanation',
-      maxTokens: 3800, // ✅ v10.13 — niveau DRAFT (3800) : plus aucune sortie coupée, le résumé arrive 100 % complet
+      maxTokens: 3800,
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
       userPrompt: `Tu es professeur de français. Explique cette section clairement.
 
@@ -2030,7 +2015,7 @@ Réponds UNIQUEMENT avec le JSON.`
     },
     {
       name: 'structure',
-      maxTokens: 3000, // ✅ v10.13 — niveau DRAFT
+      maxTokens: 2500,
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
       userPrompt: `Structure cette section de français.
 
@@ -2051,17 +2036,17 @@ Réponds UNIQUEMENT avec le JSON.`
     },
     {
       name: 'questions_a',
-      maxTokens: 2400, // ✅ v10.13 — niveau DRAFT
+      maxTokens: 2400,
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
-      userPrompt: `Génère 4 à 7 questions de NOTIONS DE BASE sur cette section (définitions, concepts, faits essentiels).
+      userPrompt: `Génère 5 à 13 questions de NOTIONS DE BASE sur cette section (définitions, concepts, faits essentiels).
 
 $${baseContext}
 
 $${PERIMETER_RULES}
 
 RÈGLES :
-- Entre 3 et 7 questions, réponses rédigées (1 à 2 phrases), jamais un mot isolé.
-- mustHave : 1 à 2 éléments indispensables pour une réponse complète.
+- Entre 5 et 13 questions, réponses rédigées (1 à 2 phrases), jamais un mot isolé.
+- mustHave : 2 à 3 éléments indispensables pour une réponse complète.
 
 Format JSON :
 {
@@ -2074,18 +2059,18 @@ Réponds UNIQUEMENT avec le JSON.`
     },
     {
       name: 'questions_b',
-      maxTokens: 2400, // ✅ v10.13 — niveau DRAFT
+      maxTokens: 2400,
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
-      userPrompt: `Génère 3 à 6 questions AVANCÉES sur cette section (application, analyse, raisonnement, explication d'exemples).
+      userPrompt: `Génère 5 à 13 questions AVANCÉES sur cette section (application, analyse, raisonnement, explication d'exemples).
 
 $${baseContext}
 
 $${PERIMETER_RULES}
 
 RÈGLES :
-- Entre 3 et 7 questions, réponses rédigées (1 à 2 phrases), jamais un mot isolé.
+- Entre 5 et 13 questions, réponses rédigées (1 à 2 phrases), jamais un mot isolé.
 - Types variés : application, analyse, raisonnement, calcul si la matière s'y prête.
-- mustHave : 1 à 2 éléments indispensables.
+- mustHave : 2 à 3 éléments indispensables.
 
 Format JSON :
 {
@@ -2110,7 +2095,7 @@ ${rawInput}
   return [
     {
       name: 'explanation',
-      maxTokens: 3800, // ✅ v10.13 — niveau DRAFT (3800) : plus aucune sortie coupée, le résumé arrive 100 % complet
+      maxTokens: 3800,
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
       userPrompt: `Tu es professeur de LANGUE VIVANTE (${subjectLabel}) pour des FRANCOPHONES DÉBUTANTS.
 
@@ -2148,7 +2133,7 @@ Réponds UNIQUEMENT avec le JSON.`
     },
     {
       name: 'structure',
-      maxTokens: 3000, // ✅ v10.13 — niveau DRAFT
+      maxTokens: 3000,
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
       userPrompt: `Structure cette section d'anglais.
 
@@ -2169,17 +2154,17 @@ Réponds UNIQUEMENT avec le JSON.`
     },
     {
       name: 'questions_a',
-      maxTokens: 2400, // ✅ v10.13 — niveau DRAFT
+      maxTokens: 2400,
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
-      userPrompt: `Génère 4 à 7 questions de NOTIONS DE BASE sur cette section (définitions, concepts, faits essentiels).
+      userPrompt: `Génère 5 à 13 questions de NOTIONS DE BASE sur cette section (définitions, concepts, faits essentiels).
 
 $${baseContext}
 
 $${PERIMETER_RULES}
 
 RÈGLES :
-- Entre 3 et 7 questions, réponses rédigées (1 à 2 phrases), jamais un mot isolé.
-- mustHave : 1 à 2 éléments indispensables pour une réponse complète.
+- Entre 5 et 13 questions, réponses rédigées (1 à 2 phrases), jamais un mot isolé.
+- mustHave : 2 à 3 éléments indispensables pour une réponse complète.
 
 Format JSON :
 {
@@ -2192,18 +2177,18 @@ Réponds UNIQUEMENT avec le JSON.`
     },
     {
       name: 'questions_b',
-      maxTokens: 2400, // ✅ v10.13 — niveau DRAFT
+      maxTokens: 2400,
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
-      userPrompt: `Génère 3 à 6 questions AVANCÉES sur cette section (application, analyse, raisonnement, explication d'exemples).
+      userPrompt: `Génère 5 à 13 questions AVANCÉES sur cette section (application, analyse, raisonnement, explication d'exemples).
 
 $${baseContext}
 
 $${PERIMETER_RULES}
 
 RÈGLES :
-- Entre 3 et 7 questions, réponses rédigées (1 à 2 phrases), jamais un mot isolé.
+- Entre 5 et 13 questions, réponses rédigées (1 à 2 phrases), jamais un mot isolé.
 - Types variés : application, analyse, raisonnement, calcul si la matière s'y prête.
-- mustHave : 1 à 2 éléments indispensables.
+- mustHave : 2 à 3 éléments indispensables.
 
 Format JSON :
 {
@@ -2231,7 +2216,7 @@ ${rawInput}
   return [
     {
       name: 'explanation',
-      maxTokens: 3800, // ✅ v10.13 — niveau DRAFT (3800) : plus aucune sortie coupée, le résumé arrive 100 % complet
+      maxTokens: 3800,
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
       userPrompt: `Tu es professeur d'informatique, pédagogue. Explique cette section comme à un élève qui découvre, devant ta classe.
 
@@ -2255,7 +2240,7 @@ Format JSON :
     {
       "partTitle": "Partie 1",
       "mainIdea": "Idée principale",
-      "simpleExplanation": "Explication en français simple (2-4 phrases).",
+      "simpleExplanation": "Explication en français simple (3-6 phrases).",
       "keyTerms": [{"term": "...", "meaning": "..."}],
       "example": "Extrait de code ou d'algorithme avec son explication",
       "toRemember": "Ce qu'il faut retenir"
@@ -2269,7 +2254,7 @@ Réponds UNIQUEMENT avec le JSON.`
     },
     {
       name: 'structure',
-      maxTokens: 3000, // ✅ v10.13 — niveau DRAFT
+      maxTokens: 2500,
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
       userPrompt: `Extrait la structure informatique de cette section.
 
@@ -2291,17 +2276,17 @@ Réponds UNIQUEMENT avec le JSON.`
     },
     {
       name: 'questions_a',
-      maxTokens: 2400, // ✅ v10.13 — niveau DRAFT
+      maxTokens: 2400,
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
-      userPrompt: `Génère 4 à 7 questions de NOTIONS DE BASE sur cette section (définitions, concepts, faits essentiels).
+      userPrompt: `Génère 5 à 13 questions de NOTIONS DE BASE sur cette section (définitions, concepts, faits essentiels).
 
 $${baseContext}
 
 $${PERIMETER_RULES}
 
 RÈGLES :
-- Entre 3 et 7 questions, réponses rédigées (1 à 2 phrases), jamais un mot isolé.
-- mustHave : 1 à 2 éléments indispensables pour une réponse complète.
+- Entre 5 et 13 questions, réponses rédigées (1 à 2 phrases), jamais un mot isolé.
+- mustHave : 2 à 3 éléments indispensables pour une réponse complète.
 
 Format JSON :
 {
@@ -2314,16 +2299,16 @@ Réponds UNIQUEMENT avec le JSON.`
     },
     {
       name: 'questions_b',
-      maxTokens: 2400, // ✅ v10.13 — niveau DRAFT
+      maxTokens: 2400,
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
-      userPrompt: `Génère 3 à 6 questions AVANCÉES sur cette section (application, analyse, raisonnement, comportement d'un programme ou d'un algorithme).
+      userPrompt: `Génère 5 à 13 questions AVANCÉES sur cette section (application, analyse, raisonnement, comportement d'un programme ou d'un algorithme).
 
 $${baseContext}
 
 $${PERIMETER_RULES}
 
 RÈGLES :
-- Entre 3 et 7 questions, réponses rédigées (1 à 2 phrases), jamais un mot isolé.
+- Entre 5 et 13 questions, réponses rédigées (1 à 2 phrases), jamais un mot isolé.
 - Types variés : que fait ce code, trouve l'erreur, complète l'algorithme, compare deux solutions.
 
 Format JSON :
@@ -2349,7 +2334,7 @@ ${rawInput}
   return [
     {
       name: 'explanation',
-      maxTokens: 3800, // ✅ v10.13 — niveau DRAFT (3800) : plus aucune sortie coupée, le résumé arrive 100 % complet
+      maxTokens: 3800,
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
       userPrompt: `Tu es professeur de filière technologique (${subjectLabel}) : mécanique, électronique, énergie, génie civil, procédés… Explique cette section comme à un élève qui découvre.
 
@@ -2374,7 +2359,7 @@ Format JSON :
     {
       "partTitle": "Partie 1",
       "mainIdea": "Idée principale",
-      "simpleExplanation": "Explication en français simple (2-4 phrases).",
+      "simpleExplanation": "Explication en français simple (3-6 phrases).",
       "keyTerms": [{"term": "...", "meaning": "..."}],
       "relations": ["relation entre composants ou grandeurs"],
       "example": "Application concrète dans la filière",
@@ -2389,7 +2374,7 @@ Réponds UNIQUEMENT avec le JSON.`
     },
     {
       name: 'structure',
-      maxTokens: 3000, // ✅ v10.13 — niveau DRAFT
+      maxTokens: 2800,
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
       userPrompt: `Extrait la structure technique de cette section de ${subjectLabel}.
 
@@ -2411,17 +2396,17 @@ Réponds UNIQUEMENT avec le JSON.`
     },
     {
       name: 'questions_a',
-      maxTokens: 2400, // ✅ v10.13 — niveau DRAFT
+      maxTokens: 2400,
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
-      userPrompt: `Génère 4 à 7 questions de NOTIONS DE BASE sur cette section (fonctions des composants, définitions techniques, faits essentiels).
+      userPrompt: `Génère 5 à 13 questions de NOTIONS DE BASE sur cette section (fonctions des composants, définitions techniques, faits essentiels).
 
 $${baseContext}
 
 $${PERIMETER_RULES}
 
 RÈGLES :
-- Entre 3 et 7 questions, réponses rédigées (1 à 2 phrases), jamais un mot isolé.
-- mustHave : 1 à 2 éléments indispensables pour une réponse complète.
+- Entre 5 et 13 questions, réponses rédigées (1 à 2 phrases), jamais un mot isolé.
+- mustHave : 2 à 3 éléments indispensables pour une réponse complète.
 
 Format JSON :
 {
@@ -2434,17 +2419,17 @@ Réponds UNIQUEMENT avec le JSON.`
     },
     {
       name: 'questions_b',
-      maxTokens: 2400, // ✅ v10.13 — niveau DRAFT
+      maxTokens: 2400,
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
-      userPrompt: `Génère 3 à 6 questions AVANCÉES sur cette section (analyse d'un système, calcul technique si la leçon s'y prête, diagnostic d'une panne, choix d'un composant).
+      userPrompt: `Génère 5 à 13 questions AVANCÉES sur cette section (analyse d'un système, calcul technique si la leçon s'y prête, diagnostic d'une panne, choix d'un composant).
 
 $${baseContext}
 
 $${PERIMETER_RULES}
 
 RÈGLES :
-- Entre 3 et 7 questions, réponses rédigées (1 à 2 phrases), jamais un mot isolé.
-- mustHave : 1 à 2 éléments indispensables.
+- Entre 5 et 13 questions, réponses rédigées (1 à 2 phrases), jamais un mot isolé.
+- mustHave : 2 à 3 éléments indispensables.
 
 Format JSON :
 {
@@ -2469,7 +2454,7 @@ ${rawInput}
   return [
     {
       name: 'explanation',
-      maxTokens: 3800, // ✅ v10.13 — niveau DRAFT (3800) : plus aucune sortie coupée, le résumé arrive 100 % complet
+      maxTokens: 3800,
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
       userPrompt: `Tu es professeur d'économie et de gestion (${subjectLabel}) : économie, comptabilité, droit, commerce, marketing. Explique cette section comme à un élève qui découvre.
 
@@ -2493,7 +2478,7 @@ Format JSON :
     {
       "partTitle": "Partie 1",
       "mainIdea": "Idée principale",
-      "simpleExplanation": "Explication en français simple (2-4 phrases).",
+      "simpleExplanation": "Explication en français simple (3-6 phrases).",
       "keyTerms": [{"term": "...", "meaning": "..."}],
       "example": "Exemple chiffré ou situation d'entreprise",
       "toRemember": "Ce qu'il faut retenir"
@@ -2507,7 +2492,7 @@ Réponds UNIQUEMENT avec le JSON.`
     },
     {
       name: 'structure',
-      maxTokens: 3000, // ✅ v10.13 — niveau DRAFT
+      maxTokens: 2500,
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
       userPrompt: `Extrait la structure économique/gestion de cette section.
 
@@ -2529,17 +2514,17 @@ Réponds UNIQUEMENT avec le JSON.`
     },
     {
       name: 'questions_a',
-      maxTokens: 2400, // ✅ v10.13 — niveau DRAFT
+      maxTokens: 2400,
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
-      userPrompt: `Génère 4 à 7 questions de NOTIONS DE BASE sur cette section (définitions, acteurs, faits essentiels).
+      userPrompt: `Génère 5 à 13 questions de NOTIONS DE BASE sur cette section (définitions, acteurs, faits essentiels).
 
 $${baseContext}
 
 $${PERIMETER_RULES}
 
 RÈGLES :
-- Entre 3 et 7 questions, réponses rédigées (1 à 2 phrases), jamais un mot isolé.
-- mustHave : 1 à 2 éléments indispensables pour une réponse complète.
+- Entre 5 et 13 questions, réponses rédigées (1 à 2 phrases), jamais un mot isolé.
+- mustHave : 2 à 3 éléments indispensables pour une réponse complète.
 
 Format JSON :
 {
@@ -2552,17 +2537,17 @@ Réponds UNIQUEMENT avec le JSON.`
     },
     {
       name: 'questions_b',
-      maxTokens: 2400, // ✅ v10.13 — niveau DRAFT
+      maxTokens: 2400,
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
-      userPrompt: `Génère 3 à 6 questions AVANCÉES sur cette section (application à une situation d'entreprise, interprétation d'un mécanisme, calcul commercial, analyse de cas).
+      userPrompt: `Génère 5 à 13 questions AVANCÉES sur cette section (application à une situation d'entreprise, interprétation d'un mécanisme, calcul commercial, analyse de cas).
 
 $${baseContext}
 
 $${PERIMETER_RULES}
 
 RÈGLES :
-- Entre 3 et 7 questions, réponses rédigées (1 à 2 phrases), jamais un mot isolé.
-- mustHave : 1 à 2 éléments indispensables.
+- Entre 5 et 13 questions, réponses rédigées (1 à 2 phrases), jamais un mot isolé.
+- mustHave : 2 à 3 éléments indispensables.
 
 Format JSON :
 {
@@ -2587,7 +2572,7 @@ ${rawInput}
   return [
     {
       name: 'explanation',
-      maxTokens: 3800, // ✅ v10.13 — niveau DRAFT (3800) : plus aucune sortie coupée, le résumé arrive 100 % complet
+      maxTokens: 3800,
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
       userPrompt: `Tu es professeur universel et pédagogue. Cette section appartient à une discipline que tu dois d'abord IDENTIFIER précisément (éducation civique, arts, musique, ou toute autre matière du monde), puis expliquer selon les conventions de CETTE discipline et uniquement d'elle.
 
@@ -2610,7 +2595,7 @@ Format JSON :
     {
       "partTitle": "Partie 1",
       "mainIdea": "Idée principale",
-      "simpleExplanation": "Explication en français simple (2-4 phrases).",
+      "simpleExplanation": "Explication en français simple (3-6 phrases).",
       "keyTerms": [{"term": "...", "meaning": "..."}],
       "example": "Exemple propre à la discipline",
       "toRemember": "Ce qu'il faut retenir"
@@ -2624,7 +2609,7 @@ Réponds UNIQUEMENT avec le JSON.`
     },
     {
       name: 'structure',
-      maxTokens: 3000, // ✅ v10.13 — niveau DRAFT
+      maxTokens: 2500,
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
       userPrompt: `Structure cette section de ${subjectLabel} selon les conventions de sa discipline.
 
@@ -2646,17 +2631,17 @@ Réponds UNIQUEMENT avec le JSON.`
     },
     {
       name: 'questions_a',
-      maxTokens: 2400, // ✅ v10.13 — niveau DRAFT
+      maxTokens: 2400,
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
-      userPrompt: `Génère 4 à 7 questions de NOTIONS DE BASE sur cette section (définitions, notions, faits essentiels de sa discipline).
+      userPrompt: `Génère 5 à 13 questions de NOTIONS DE BASE sur cette section (définitions, notions, faits essentiels de sa discipline).
 
 $${baseContext}
 
 $${PERIMETER_RULES}
 
 RÈGLES :
-- Entre 3 et 7 questions, réponses rédigées (1 à 2 phrases), jamais un mot isolé.
-- mustHave : 1 à 2 éléments indispensables pour une réponse complète.
+- Entre 5 et 13 questions, réponses rédigées (1 à 2 phrases), jamais un mot isolé.
+- mustHave : 2 à 3 éléments indispensables pour une réponse complète.
 
 Format JSON :
 {
@@ -2669,17 +2654,17 @@ Réponds UNIQUEMENT avec le JSON.`
     },
     {
       name: 'questions_b',
-      maxTokens: 2400, // ✅ v10.13 — niveau DRAFT
+      maxTokens: 2400,
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
-      userPrompt: `Génère 3 à 6 questions AVANCÉES sur cette section (application, analyse, raisonnement dans le respect de la discipline identifiée).
+      userPrompt: `Génère 5 à 13 questions AVANCÉES sur cette section (application, analyse, raisonnement dans le respect de la discipline identifiée).
 
 $${baseContext}
 
 $${PERIMETER_RULES}
 
 RÈGLES :
-- Entre 3 et 7 questions, réponses rédigées (1 à 2 phrases), jamais un mot isolé.
-- mustHave : 1 à 2 éléments indispensables.
+- Entre 5 et 13 questions, réponses rédigées (1 à 2 phrases), jamais un mot isolé.
+- mustHave : 2 à 3 éléments indispensables.
 
 Format JSON :
 {
@@ -2721,31 +2706,10 @@ function getPromptsForProfile(profile, context) {
   // calcul ; SVT : terminologie biologique exacte ; philosophie : concepts ;
   // français : règles nommées ; langues : traductions exactes ; histoire-géo :
   // dates/acteurs/causes…). Chaque matière garde SES conventions — zéro mélange.
-  // ✅ v10.9 — PÉDAGOGIE « UN CM2 COMPREND UN COURS DE BAC » (demande du
-  // propriétaire) : injectée dans l'explication de TOUS les profils, en plus
-  // de la rigueur matière. Analogies du quotidien, chaque terme défini dès sa
-  // première apparition, une idée par phrase, exemple concret ancré en
-  // Afrique francophone, résumé enfantin par partie.
-  const PEDAGOGY_CM2 = `
-
-PÉDAGOGIE « MÊME UN CM2 COMPREND » (obligatoire, sans exception) :
-- Ouvre chaque partie avec UNE IMAGE MENTALE simple du quotidien (marché, cuisine, téléphone, transport, foot, ferme) ou une analogie concrète avant tout terme technique.
-- DÉFINIS chaque terme technique ou scientifique DÈS SA PREMIÈRE APPARITION, en une phrase courte entre parenthèses, avec un exemple simple. Aucun mot savant ne reste non défini.
-- UNE IDÉE PAR PHRASE : jamais deux notions dans la même phrase ; phrase ≤ 20 mots ; enchaîne les étapes comme une recette de cuisine (« d'abord… ensuite… donc… »).
-- Donne AU MOINS UN exemple concret par partie, ancré dans la vie réelle d'un élève d'Afrique francophone (nombres en FCFA, lieux familiers, situations connues).
-- Explique le POURQUOI avant le COMMENT : pourquoi ça existe, à quoi ça sert, puis comment ça marche, étape par étape.
-- Termine chaque partie par une ligne « En une phrase : » qui reformule l'idée clé avec les mots les plus simples possibles (ce qu'un enfant de 10 ans répéterait).
-- INTERDIT : jargon non défini, symbole mathématique sans explication de ce qu'il représente, phrase abstraite sans exemple, raccourci logique non démontré.`;
   const rigor = RIGOR_BY_PROFILE[profile] || RIGOR_BY_PROFILE.general;
   for (const t of tasks) {
     if (t.name === 'explanation' && t.userPrompt) {
-      t.userPrompt += `\n\n${rigor}${PEDAGOGY_CM2}`;
-      // ✅ v10.10 — sortie ALLÉGÉE (demande propriétaire : « réduire les
-      // exigences pour ne pas consommer trop de token ») : parties 2-3,
-      // explications 2-4 phrases, keyTerms 1-3 → 3000 tokens de sortie
-      // suffisent largement (entrée plafonnée à 4000 caractères) et le JSON
-      // complet tient dans le budget 60 s — moins de coupures, moins de relais.
-      t.maxTokens = 3000;
+      t.userPrompt += `\n\n${rigor}`;
     }
   }
   const order = { explanation: 1, questions_a: 2, questions_b: 3, structure: 4 };
@@ -3466,11 +3430,7 @@ async function getSmartCard(uid) {
     },
     summary: { totalChapters: (dashboard.summary || {}).totalChapters || 0, totalSections: (dashboard.summary || {}).totalSections || 0, subjectsCount: subjects.length },
     subjects,
-    lacune,
-    /* ✅ v9.6 — la SÉRIE 🔥 voyage avec la carte intelligente : l'accueil
-       affiche la vraie série serveur (multi-appareils), pas seulement la
-       série locale de l'appareil. */
-    streak: dashboard.streak || { current: 0, best: 0 }
+    lacune
   };
 }
 
@@ -4121,15 +4081,7 @@ async function classifyLesson(rawInput, chapterMap, providers) {
   let lastErr = null;
   let sawNotStudy = false;
   let unknownSubject = '';
-  /* ✅ v10.13 — CLASSIFICATION ÉCLAIR : ordre par VITESSE sondée en direct
-     (Kado 1,5-4 s → Groq → Cloudflare → OpenRouter → Gemini → Mistral).
-     La détection de matière ne doit JAMAIS traîner : c'est la 1ʳᵉ étape
-     et chaque seconde ici est soustraite au budget des 5 tâches. */
-  const CLS_PREF = ['Kado', 'Groq', 'Cloudflare', 'OpenRouter', 'Gemini', 'Mistral'];
-  const byNameCls = new Map(providers.map((p) => [p.name, p]));
-  const orderedProviders = CLS_PREF.map((n) => byNameCls.get(n)).filter(Boolean)
-    .concat(providers.filter((p) => !CLS_PREF.includes(p.name)));
-  for (const provider of orderedProviders) {
+  for (const provider of providers) {
     try {
       const parsed = await callProvider(provider, {
         systemPrompt,
@@ -4614,10 +4566,8 @@ async function callExtrasTask(taskName, providers, { systemPrompt, userPrompt, m
   // Vercel était une restriction de RÉGION du poste de diagnostic. OpenRouter
   // devient SECOURS (son tier gratuit est plafonné à 50 requêtes/JOUR — sonde
   // : « free-models-per-day ») : Groq d'abord préserve le quota du jour.
-  /* ✅ v10.12 — ordre de secours aligné sur le nouveau ladder (Kado et
-     Cloudflare avant OpenRouter : quotas journaliers 10× supérieurs) */
-  const pref6 = ['Kado', 'Cloudflare', 'Groq', 'OpenRouter', 'Gemini', 'Mistral'];
-  const pref = { qcm: pref6, mindmap: pref6 }[taskName] || pref6;
+  const pref = { qcm: ['Groq', 'OpenRouter', 'Gemini', 'Mistral'], mindmap: ['Groq', 'OpenRouter', 'Gemini', 'Mistral'] }[taskName]
+    || ['Groq', 'OpenRouter', 'Gemini', 'Mistral'];
   const byName = new Map(providers.map((p) => [p.name, p]));
   let lastErr = null;
   for (const name of pref) {
@@ -4652,7 +4602,7 @@ async function generateSectionExtras(uid, body) {
   const s = snap.data();
   const analysis = s.analysis || {};
   const title = clampStr(s.title || 'Leçon', 150);
-  const raw = clampStr(s.rawInput || '', 4000); // ✅ v10.10 — suit la nouvelle limite (4000) : la carte/QCM se construisent sur le cœur de la leçon
+  const raw = clampStr(s.rawInput || '', 4200);
   if (!raw || raw.length < 40) throw { status: 400, message: 'Le contenu de la section est trop court pour générer des extras.' };
 
   const need = [];

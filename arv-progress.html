@@ -7,1061 +7,8 @@
 <script>(function(){try{if(localStorage.getItem('arvexa-theme')==='light')document.documentElement.setAttribute('data-theme','light')}catch(e){}})();</script>
 <script src="theme.js"></script>
   <script src="arvexa-spa.js"></script><!-- ✅ v8.77a — navigation SPA sans chargement --><script src="arvexa-loading-cap.js" defer></script><script src="arvexa-loader.js" defer></script><script src="wake-lock.js"></script><script src="arvexa-sidebar.js" defer></script><!-- ✅ v8.62a — menu latéral unifié (barre du haut identique partout) --><script src="arvexa-i18n.js" defer></script>
-<script>
-/* ✅ v10.5 — arvx-ai.js injecté directement dans la page (fichier supprimé, demande du propriétaire) */
-/* ═══════════════════════════════════════════════════════════════════
-   KIT IA ARVX — js/arvx-ai.js (client, zéro build)
-   Un seul bloc script (ancien fichier js/arvx-ai.js)<\/script> puis :
-
-     const r = await ARVX_AI.ask('image', { mode:'ocr', images:[dataURL] });
-     // r = { provider, data:{ text } }
-
-     const r2 = await ARVX_AI.ask('doc', { mode:'summary', images:pages });
-     const r3 = await ARVX_AI.ask('chat', { messages:[{role:'user',content:'...'}] });
-
-   Aides fournies :
-     ARVX_AI.compressImageFile(file)   → dataURL JPEG ≤ 1400 px (canvas)
-     ARVX_AI.pdfToImages(file)         → [dataURL] pages du PDF (pdf.js CDN)
-     ARVX_AI.errMessage(code)          → message FR/AN pour afficher
-     ARVX_AI.endpoint = 'https://...'  → si l'API vit sur un autre domaine
-   (sur ARVEXA l'API vit sur /api/arv?kit=1 — le handler du kit y est délégué)
-
-   Les clés restent côté serveur : ce script n'en contient aucune.
-   ═══════════════════════════════════════════════════════════════════ */
-
-(function () {
-  'use strict';
-
-  const PDFJS_CDN = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/';
-  /* ✅ v9.00 — 90 s : le client n'est JAMAIS la cause d'un échec. Le serveur
-     (course parallèle de modèles, budget ≤ 46 s + auth/crédits) répond en
-     quelques secondes en général ; les 90 s couvrent même un démarrage à
-     froid de la fonction serverless sans couper une extraction en cours. */
-  const AI_TIMEOUT_MS = 90000; /* ✅ v10.13 — résumé au niveau du DRAFT : contenu 100 % complet (maxTokens rétablis 3800/3000/2400 côté serveur), ladder fournisseurs plafonné (Kado 12 s, relais 12-14 s, Gemini 10 s), UNE relance client — rapide, fluide, fiable. */
-
-  class AiError extends Error {
-    constructor(code) { super(code); this.code = code; }
-  }
-
-  /* ✅ v10.1 — LANGUE UNIFIÉE avec le site : arvexa-i18n.js mémorise le
-     choix dans localStorage['arvexa-lang'] avec les valeurs 'en' | 'fr'.
-     L'ancien code lisait une clé 'arvx-lang' que PERSONNE n'écrit → l'IA
-     (OCR, chat kit) restait TOUJOURS française même pour un élève en
-     anglais. Désormais : window.ARVEXA_LANG (module i18n) PUIS la clé du
-     site ; 'en' est traduit en 'an' (code interne du kit). */
-  function lang() {
-    try {
-      if (window.ARVEXA_LANG && typeof window.ARVEXA_LANG.get === 'function') {
-        if (window.ARVEXA_LANG.get() === 'en') return 'an';
-      }
-    } catch (e) {}
-    try {
-      if (localStorage.getItem('arvexa-lang') === 'en') return 'an';
-    } catch (e) {}
-    return (window.ARVX_LANG === 'an' || localStorage.getItem('arvx-lang') === 'an') ? 'an' : 'fr';
-  }
-  function setLang(l) {
-    try { localStorage.setItem('arvx-lang', l === 'an' ? 'an' : 'fr'); } catch (e) {}
-    window.ARVX_LANG = l === 'an' ? 'an' : 'fr';
-  }
-
-  const MSG = {
-    fr: {
-      network: 'Connexion impossible — vérifie ton réseau.',
-      rate: 'Trop de demandes — réessaie dans quelques minutes.',
-      too_large: 'Fichier trop lourd — réduis sa taille ou envoie moins de pages.',
-      bad: 'Demande refusée — vérifie le formulaire.',
-      ai_error: 'Service momentanément indisponible — réessaie dans un instant.',
-      pdf: 'Impossible de lire ce PDF — essaie un autre fichier.',
-    },
-    an: {
-      network: 'Can’t connect — check your network.',
-      rate: 'Too many requests — try again in a few minutes.',
-      too_large: 'File too large — shrink it or send fewer pages.',
-      bad: 'Request refused — check the form.',
-      ai_error: 'AI is unavailable — try again in a moment.',
-      pdf: 'Can’t read this PDF — try another file.',
-    },
-  };
-  function errMessage(code) {
-    const L = lang();
-    return (MSG[L] && MSG[L][code]) || MSG.fr.ai_error;
-  }
-
-  /* ── transport ──────────────────────────────────────────────────── */
-  async function ask(task, payload) {
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), AI_TIMEOUT_MS);
-    /* ✅ v8.69a — le kit IA est authentifié : chaque appel porte le jeton
-       Firebase de l'élève, fourni par la page via window.ARVX_AI_AUTH_PROVIDER.
-       Le serveur vérifie le jeton et décrémente 1 crédit (Premium : illimité). */
-    let bearer = null;
-    if (typeof window.ARVX_AI_AUTH_PROVIDER === 'function') {
-      try { bearer = await window.ARVX_AI_AUTH_PROVIDER(); } catch (e) { bearer = null; }
-    }
-    const headers = { 'Content-Type': 'application/json' };
-    if (bearer) headers.Authorization = 'Bearer ' + bearer;
-    let res;
-    try {
-      res = await fetch((window.ARVX_AI && window.ARVX_AI.endpoint) || '/api/ai', {
-        method: 'POST',
-        headers: headers,
-        body: JSON.stringify(Object.assign({ task, lang: lang() }, payload || {})),
-        signal: ctrl.signal,
-      });
-    } catch (e) {
-      clearTimeout(timer);
-      if (e && e.name === 'AbortError') throw new AiError('network');
-      throw new AiError('network');
-    }
-    clearTimeout(timer);
-    let body = null;
-    try { body = await res.json(); } catch (e) { body = null; }
-    if (!res.ok || !body || body.ok !== true) {
-      /* ✅ v8.69a — quota IA épuisé côté serveur (ARV_LIMIT_REACHED) :
-         signalé à la page comme « rate » — le vrai message (recharge tes
-         crédits) reste lisible dans body.error côté console */
-      const srvCode = body && body.code ? String(body.code) : '';
-      if (srvCode === 'ARV_LIMIT_REACHED' || srvCode === 'ARV_DAILY_LIMIT') throw new AiError('rate');
-      const code = (body && body.error) || (res.status === 413 ? 'too_large' : 'ai_error');
-      throw new AiError(code === 'rate' ? 'rate' : (res.status >= 400 && res.status < 500 && code === 'ai_error' ? 'bad' : code));
-    }
-    return { provider: body.provider, data: body.data };
-  }
-
-  /* ── fichiers → dataURL ─────────────────────────────────────────── */
-  function fileToDataURL(file) {
-    return new Promise((resolve, reject) => {
-      const fr = new FileReader();
-      fr.onload = () => resolve(String(fr.result));
-      fr.onerror = () => reject(new AiError('bad'));
-      fr.readAsDataURL(file);
-    });
-  }
-
-  /* ✅ v8.39 — taille max en base64 acceptée par l'API (marge de sécurité
-     sous la limite serveur de 1,4 Mo) : au-delà, la requête serait rejetée
-     avant même d'atteindre l'IA — c'était la cause « photo renvoie une
-     erreur ». Toute image produite ici est GARANTIE sous cette limite. */
-  const MAX_B64_CHARS = 1100000;
-  function b64Len(dataUrl) { return (String(dataUrl).split(',')[1] || '').length; }
-
-  function canvasToJpeg(cv, quality) { return cv.toDataURL('image/jpeg', quality); }
-
-  /* ✅ v8.42 — ENHANCEMENT PHOTO DE CAHIER (demande propriétaire : « Lisa
-     n'arrive pas à extraire les éléments sur une image, des photos de mon
-     cahier ») : les photos prises en classe sont sombres / délavées / à
-     contre-jour → les modèles gratuits lisent mal le manuscrit. Étirement
-     automatique du contraste (percentiles 2 %–98 % de la luminance) :
-     le papier redevient blanc, l'écriture sombre — sans dénaturer. */
-  function enhancePhotoCanvas(cv) {
-    try {
-      const ctx = cv.getContext('2d');
-      const d = ctx.getImageData(0, 0, cv.width, cv.height);
-      const px = d.data;
-      const hist = new Uint32Array(256);
-      for (let i = 0; i < px.length; i += 4) {
-        hist[(px[i] * 0.299 + px[i + 1] * 0.587 + px[i + 2] * 0.114) | 0]++;
-      }
-      const total = cv.width * cv.height;
-      let lo = 0, hi = 255, acc = 0;
-      for (let i = 0; i < 256; i++) { acc += hist[i]; if (acc > total * 0.02) { lo = i; break; } }
-      acc = 0;
-      for (let i = 255; i >= 0; i--) { acc += hist[i]; if (acc > total * 0.02) { hi = i; break; } }
-      if (hi - lo < 30 || hi - lo > 235) return; // déjà bien contrastée : ne rien toucher
-      const k = 255 / (hi - lo);
-      for (let i = 0; i < px.length; i += 4) {
-        let r = (px[i] - lo) * k, g = (px[i + 1] - lo) * k, b = (px[i + 2] - lo) * k;
-        px[i] = r < 0 ? 0 : (r > 255 ? 255 : r);
-        px[i + 1] = g < 0 ? 0 : (g > 255 ? 255 : g);
-        px[i + 2] = b < 0 ? 0 : (b > 255 ? 255 : b);
-      }
-      ctx.putImageData(d, 0, 0);
-    } catch (e) { /* enhancement = bonus, jamais bloquant */ }
-  }
-
-  function drawScaled(img, w, h) {
-    const cv = document.createElement('canvas');
-    cv.width = Math.max(1, Math.round(w));
-    cv.height = Math.max(1, Math.round(h));
-    cv.getContext('2d').drawImage(img, 0, 0, cv.width, cv.height);
-    return cv;
-  }
-
-  /* Image → JPEG recompressé (≤ maxSide px), PUIS resserré si nécessaire
-     (qualité puis taille) jusqu'à passer sous la limite API. */
-  async function compressImageFile(file, opts) {
-    const maxSide = (opts && opts.maxSide) || 1400;
-    const quality = (opts && opts.quality) || 0.8;
-    const dataUrl = await fileToDataURL(file);
-    const img = await new Promise((resolve, reject) => {
-      const im = new Image();
-      im.onload = () => resolve(im);
-      im.onerror = () => reject(new AiError('bad'));
-      im.src = dataUrl;
-    });
-    let w = img.naturalWidth, h = img.naturalHeight;
-    const k = Math.min(1, maxSide / Math.max(w, h));
-    w = Math.max(1, Math.round(w * k));
-    h = Math.max(1, Math.round(h * k));
-    const ladder = [
-      { s: 1, q: quality },
-      { s: 1, q: 0.65 },
-      { s: 0.85, q: 0.6 },
-      { s: 0.7, q: 0.55 },
-      { s: 0.55, q: 0.5 },
-    ];
-    let out = null;
-    for (let li = 0; li < ladder.length; li++) {
-      const step = ladder[li];
-      const cv = drawScaled(img, w * step.s, h * step.s);
-      // ✅ v8.42 — enhancement appliqué une fois, à pleine résolution
-      if (opts && opts.enhance && step.s === 1) enhancePhotoCanvas(cv);
-      out = canvasToJpeg(cv, step.q);
-      if (b64Len(out) <= MAX_B64_CHARS) return out;
-    }
-    return out;
-  }
-
-  /* ── PDF → pages en images (pdf.js chargé à la demande) ─────────── */
-  let pdfjsLoading = null;
-  function loadPdfJs() {
-    if (window.pdfjsLib) return Promise.resolve(window.pdfjsLib);
-    if (pdfjsLoading) return pdfjsLoading;
-    pdfjsLoading = new Promise((resolve, reject) => {
-      const s = document.createElement('script');
-      s.src = PDFJS_CDN + 'pdf.min.js';
-      s.onload = () => {
-        if (!window.pdfjsLib) { reject(new AiError('pdf')); return; }
-        window.pdfjsLib.GlobalWorkerOptions.workerSrc = PDFJS_CDN + 'pdf.worker.min.js';
-        resolve(window.pdfjsLib);
-      };
-      s.onerror = () => { pdfjsLoading = null; reject(new AiError('pdf')); };
-      document.head.appendChild(s);
-    });
-    return pdfjsLoading;
-  }
-
-  /* Rend chaque page en JPEG (≤ 4 pages par appel = limite de l'API).
-     ✅ v8.39 — chaque page est garantie sous la limite API (resserrage
-     automatique qualité/taille, même « échelle de compression » que les
-     photos) : un PDF scanné ne peut plus être rejeté pour taille.
-     opts : { maxPages:4, scale:1.6, onProgress(p, total) } */
-  async function pdfToImages(file, opts) {
-    const maxPages = (opts && opts.maxPages) || 4;
-    const scale = (opts && opts.scale) || 1.6;
-    const onProgress = (opts && opts.onProgress) || null;
-    let lib;
-    try { lib = await loadPdfJs(); } catch (e) { throw new AiError('pdf'); }
-    let pdf;
-    try {
-      pdf = await lib.getDocument({ data: await file.arrayBuffer() }).promise;
-    } catch (e) { throw new AiError('pdf'); }
-    const n = Math.min(pdf.numPages, maxPages);
-    const out = [];
-    for (let p = 1; p <= n; p++) {
-      const page = await pdf.getPage(p);
-      const vp = page.getViewport({ scale });
-      const cv = document.createElement('canvas');
-      cv.width = Math.round(vp.width);
-      cv.height = Math.round(vp.height);
-      await page.render({ canvasContext: cv.getContext('2d'), viewport: vp }).promise;
-      // ✅ v8.42 — scan de PDF = photo de page : même enhancement (no-op si déjà contrasté)
-      enhancePhotoCanvas(cv);
-      let dataUrl = cv.toDataURL('image/jpeg', 0.8);
-      let step = 0;
-      const ladder = [
-        { k: 0.85, q: 0.65 },
-        { k: 0.7, q: 0.6 },
-        { k: 0.55, q: 0.5 },
-      ];
-      while (b64Len(dataUrl) > MAX_B64_CHARS && step < ladder.length) {
-        const s = ladder[step];
-        const cv2 = document.createElement('canvas');
-        cv2.width = Math.max(1, Math.round(cv.width * s.k));
-        cv2.height = Math.max(1, Math.round(cv.height * s.k));
-        cv2.getContext('2d').drawImage(cv, 0, 0, cv2.width, cv2.height);
-        dataUrl = cv2.toDataURL('image/jpeg', s.q);
-        step++;
-      }
-      out.push(dataUrl);
-      if (onProgress) onProgress(p, n);
-    }
-    return out;
-  }
-
-  window.ARVX_AI = {
-    AiError,
-    ask,
-    errMessage,
-    setLang,
-    fileToDataURL,
-    compressImageFile,
-    pdfToImages,
-    endpoint: '/api/arv?kit=1',
-  };
-})();
-
-</script><!-- ✅ v8.38 — kit IA (OCR photos, pages PDF) pour le bouton Ajouter -->
-<script>
-/* ✅ v10.5 — arvexa-sync.js injecté directement dans la page (fichier supprimé, demande du propriétaire) */
-/*! arvexa-sync.js — v1.2 — ARVEXA School
-================================================================
-SYNCHRONISATION FIREBASE DES PROGRESSIONS (v8.5 — demande propriétaire :
-« j'ai créé un tout nouveau compte et je vois les progressions de mon
-autre compte sur le nouveau » → ISOLATION STRICTE par compte :
-« les progressions sont enregistrées en local… chaque compte doit avoir
-ses propres données… tout sauvegardé dans Firebase : progressions,
-chapitres, nombre de sections, et le calcul de la progression »).
-
-CE QUI EST SYNCHRONISÉ (par compte Firebase Auth, doc unique
-users/{uid}/progression/course) :
-  - readParts      : array des sections lues « matiere_chapitre_onglet_partie »
-  - notes          : les notes de lecture par section {clé: {t, u}} (t=texte, u=timestamp)
-  - dailyActivity  : activité quotidienne {jour: nb sections lues}
-  - stats          : LE CALCUL DE PROGRESSION (par section/chapitre/matière/global,
-                     calculé depuis progress-totals.json — structure officielle des cours)
-
-GARANTIES :
-  1. ISOLATION PAR COMPTE (v1.1/v1.2, renforcée) : les données locales sont
-     archivées (« stash ») par uid. Un changement de compte restaure LE stash
-     du compte entrant s'il en a un ; sinon → données locales VIDÉES (aucune
-     adoption silencieuse). La progression ne revient QUE depuis le document
-     cloud du compte entrant.
-     v1.1 : l'« adoption intelligente » v8.0 est SUPPRIMÉE — c'est elle qui
-     faisait fuiter la progression d'un compte vers un compte tout neuf.
-  1b. GARDE ANTI-COURSE : push() et syncDown() capturent l'uid au départ et
-     annulent leur écriture si le compte actif a changé entre-temps (switch
-     de compte pendant un aller-retour réseau → jamais de croisement).
-  1c. COFFRE DE L'APPAREIL + CONFIRMATION UNIQUE (v1.2) : la sync v8.0 n'a
-     JAMAIS tourné (bug authMod) → les progressions de tous les élèves ne
-     vivent qu'en local. Pour ne rien détruire sans sacrifier l'isolation :
-     les données locales inattendues d'un compte entrant sont mises au
-     « coffre » (arvexa_sync_legacy) et PROPOSÉES via une confirmation
-     unique « Ces données sont-elles les tiennes ? » — Oui → adoptées et
-     uploadées dans CE compte ; Non → ce compte démarre à zéro, le coffre
-     reste disponible pour un autre compte de l'appareil. Chaque compte
-     n'est interrogé qu'UNE fois (marqueur par uid). Aucun mélange jamais
-     effectué sans accord explicite.
-  2. RESET COMPLET : resetLive() vide TOUTES les clés de progression
-     (read/notes/meta/activité + snapshot accueil session et persist).
-  3. CONCURRENCE SÛRE (même compte sur 2 appareils ouverts) : écriture en
-     setDoc(merge:true) + arrayUnion pour readParts + champs par clé pour
-     notes/dailyActivity → aucune écriture n'écrase une autre.
-  4. HORS-LIGNE : tout fonctionne en local (comme avant) ; les pushes échoués
-     sont re-tentés au retour du réseau. Fusion par UNION à la reconnexion.
-  5. CACHE COURS INCHANGÉ : les pages de cours restent gérées par le Service
-     Worker (demande propriétaire : « sauf les pages en cache avec les cours »).
-
-ÉVÉNEMENT : window « arvexa-progress-updated » après chaque fusion/écriture →
-les pages (index, matiere, chapitre, arv-progress) re-rendent leur UI.
-API : window.ArvexaProgress.{notifyChange, chapterTotal, subjectTotals, getStats}
-================================================================ */
-(function (root) {
-  'use strict';
-
-  // ─────────────────────────────────────────────────────────────
-  // CLÉS LOCALES (lues aussi par index/matiere/chapitre/lecture)
-  // ─────────────────────────────────────────────────────────────
-  var K_READ = 'arvexa_read_parts';          // array de clés de sections lues
-  var K_NOTES = 'arvexa_notes';              // {clé: texte}
-  var K_NOTES_META = 'arvexa_notes_meta';    // {clé: timestamp dernière édition}
-  var K_ACT = 'arvexa_daily_activity';       // {jour: nb}
-  var K_SNAP = 'arvexa_daily_snap';          // {jour: total cumulé} (accueil)
-  var K_OWNER = 'arvexa_sync_owner';         // uid propriétaire de l'appareil
-  var K_ACTIVE = 'arvexa_sync_active_uid';   // uid actif courant
-  var STASH_PFX = 'arvexa_sync_u_';          // + uid + '_read' / '_notes' / '_meta' / '_act'
-  var K_LEGACY = 'arvexa_sync_legacy';       // ✅ v1.2 coffre de l'appareil
-  var K_ASKED = 'arvexa_sync_asked_';        // ✅ v1.2 + uid = déjà interrogé
-
-  var MAX_NOTE_LEN = 5000;   // aligné maxlength textarea lecture.html
-  var PUSH_DELAY_NOTES = 2000; // debounce notes
-
-  // ─────────────────────────────────────────────────────────────
-  // CŒUR PUR (testable sous Node via module.exports)
-  // ─────────────────────────────────────────────────────────────
-
-  function dayStr(d) {
-    return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') +
-      '-' + String(d.getDate()).padStart(2, '0');
-  }
-
-  // « mathematiques_3_cours_2 » → {subject, chapter, tab, part}
-  function parseKey(key) {
-    var parts = String(key || '').split('_');
-    if (parts.length < 4) return null;
-    return {
-      subject: parts[0],
-      chapter: parts[1],
-      tab: parts.slice(2, parts.length - 1).join('_'),
-      part: parts[parts.length - 1]
-    };
-  }
-
-  // Union triée (la progression ne fait que croître)
-  function mergeReadParts(localArr, cloudArr) {
-    var seen = Object.create(null);
-    var out = [];
-    (Array.isArray(localArr) ? localArr : []).concat(Array.isArray(cloudArr) ? cloudArr : [])
-      .forEach(function (k) {
-        var s = String(k || '');
-        if (s && !seen[s]) { seen[s] = 1; out.push(s); }
-      });
-    out.sort();
-    return out;
-  }
-
-  /*
-    Fusion notes : gagnant = édition la plus récente (u/meta) ; égalité → texte le plus long.
-    Formats acceptés : cloud {clé: {t, u}} OU {clé: 'texte'} (hérité) ; local {clé: 'texte'} + meta.
-    Retour {notes: {clé: texte}, meta: {clé: ts}, changed: bool}
-  */
-  function mergeNotes(localNotes, localMeta, cloudNotes) {
-    localNotes = localNotes && typeof localNotes === 'object' ? localNotes : {};
-    localMeta = localMeta && typeof localMeta === 'object' ? localMeta : {};
-    cloudNotes = cloudNotes && typeof cloudNotes === 'object' ? cloudNotes : {};
-    var keys = Object.create(null);
-    Object.keys(localNotes).forEach(function (k) { keys[k] = 1; });
-    Object.keys(cloudNotes).forEach(function (k) { keys[k] = 1; });
-    var notes = {}, meta = {}, changed = false;
-    Object.keys(keys).sort().forEach(function (k) {
-      var lText = typeof localNotes[k] === 'string' ? localNotes[k] : '';
-      var lU = Number(localMeta[k]) || 0;
-      var c = cloudNotes[k];
-      var cText = '';
-      var cU = 0;
-      if (c && typeof c === 'object') { cText = typeof c.t === 'string' ? c.t : ''; cU = Number(c.u) || 0; }
-      else if (typeof c === 'string') { cText = c; cU = 0; }
-      var text, u;
-      if (!cText && !lText) return; // clé vide des deux côtés → ignorée
-      if (cU > lU) { text = cText; u = cU; }
-      else if (lU > cU) { text = lText; u = lU; }
-      else { text = (lText.length >= cText.length ? lText : cText); u = lU || cU; }
-      notes[k] = text; meta[k] = u;
-      if (text !== lText || !localMeta[k]) changed = true;
-    });
-    return { notes: notes, meta: meta, changed: changed };
-  }
-
-  // Fusion activité quotidienne : maximum par jour
-  function mergeActivity(localAct, cloudAct) {
-    localAct = localAct && typeof localAct === 'object' ? localAct : {};
-    cloudAct = cloudAct && typeof cloudAct === 'object' ? cloudAct : {};
-    var out = {}, changed = false;
-    Object.keys(localAct).forEach(function (d) { out[d] = Number(localAct[d]) || 0; });
-    Object.keys(cloudAct).forEach(function (d) {
-      var c = Number(cloudAct[d]) || 0;
-      if (c > (out[d] || 0)) { out[d] = c; changed = true; }
-      else if (!(d in out)) { out[d] = c; }
-    });
-    return { activity: out, changed: changed };
-  }
-
-  /*
-    CALCUL DE PROGRESSION (le « calcul de section et de la progression »
-    demandé par le propriétaire) — à partir des sections lues + du fichier
-    officiel de totaux (progress-totals.json).
-  */
-  function computeStats(readArr, totals) {
-    readArr = Array.isArray(readArr) ? readArr : [];
-    var per = Object.create(null); // subject → Set chapitres touchés + nb sections
-    var sectionsRead = 0;
-    var perChapterRead = Object.create(null); // subject → {chIdx: count}
-    readArr.forEach(function (k) {
-      var p = parseKey(k);
-      if (!p) return;
-      if (!per[p.subject]) per[p.subject] = Object.create(null);
-      var s = per[p.subject];
-      if (!s[p.chapter]) { s[p.chapter] = new Set(); }
-      var sig = p.tab + '_' + p.part;
-      if (!s[p.chapter].has(sig)) {
-        s[p.chapter].add(sig);
-        sectionsRead++;
-        if (!perChapterRead[p.subject]) perChapterRead[p.subject] = Object.create(null);
-        perChapterRead[p.subject][p.chapter] = (perChapterRead[p.subject][p.chapter] || 0) + 1;
-      }
-    });
-
-    var subjects = {};
-    var sectionsTotal = 0, chaptersTotal = 0, chaptersRead = 0;
-    var perSubject = {}, perChapter = {};
-    if (totals && totals.subjects) {
-      Object.keys(totals.subjects).forEach(function (sj) {
-        var st = totals.subjects[sj];
-        var read = 0;
-        var chRead = 0;
-        var chMap = {};
-        (st.chapters || []).forEach(function (ch) {
-          var r = (perChapterRead[sj] && perChapterRead[sj][String(ch.i)]) || 0;
-          chMap[String(ch.i)] = { read: Math.min(r, ch.total), total: ch.total };
-          read += Math.min(r, ch.total);
-          if (r > 0) chRead++;
-        });
-        var tot = st.sectionsTotal || 0;
-        perSubject[sj] = {
-          sectionsRead: read,
-          sectionsTotal: tot,
-          chaptersRead: chRead,
-          chaptersTotal: st.chaptersCount || 0,
-          percent: tot > 0 ? Math.round((read / tot) * 100) : 0
-        };
-        perChapter[sj] = chMap;
-        sectionsTotal += tot;
-        chaptersTotal += (st.chaptersCount || 0);
-        chaptersRead += chRead;
-        subjects[sj] = true;
-      });
-    } else {
-      // Totals indisponibles (hors-ligne avant 1ʳᵉ charge) : compter ce qu'on peut
-      Object.keys(perChapterRead).forEach(function (sj) {
-        var chMap = {}, chRead = 0, read = 0;
-        Object.keys(perChapterRead[sj]).forEach(function (c) { chMap[c] = { read: perChapterRead[sj][c], total: 0 }; read += perChapterRead[sj][c]; chRead++; });
-        perChapter[sj] = chMap;
-        perSubject[sj] = { sectionsRead: read, sectionsTotal: 0, chaptersRead: chRead, chaptersTotal: 0, percent: 0 };
-        sectionsRead = Math.max(sectionsRead, read);
-      });
-    }
-
-    return {
-      sectionsRead: sectionsRead,
-      sectionsTotal: sectionsTotal,
-      percent: sectionsTotal > 0 ? Math.round((sectionsRead / sectionsTotal) * 100) : 0,
-      chaptersRead: chaptersRead,
-      chaptersTotal: chaptersTotal,
-      perSubject: perSubject,
-      perChapter: perChapter,
-      updatedAtMs: null
-    };
-  }
-
-  // Ajuste le snapshot quotidien de l'accueil quand des sections lues AVANT
-  // aujourd'hui arrivent d'un autre appareil (sinon « aujourd'hui » gonfle à tort)
-  function adjustSnapForMerge(snapObj, addedCount, today) {
-    if (!addedCount) return null;
-    snapObj = snapObj && typeof snapObj === 'object' ? snapObj : {};
-    var days = Object.keys(snapObj).filter(function (d) { return d < today; }).sort();
-    if (!days.length) return null;
-    var last = days[days.length - 1];
-    snapObj[last] = (Number(snapObj[last]) || 0) + addedCount;
-    return snapObj;
-  }
-
-  var CORE = {
-    dayStr: dayStr, parseKey: parseKey, mergeReadParts: mergeReadParts,
-    mergeNotes: mergeNotes, mergeActivity: mergeActivity,
-    computeStats: computeStats, adjustSnapForMerge: adjustSnapForMerge,
-    KEYS: { READ: K_READ, NOTES: K_NOTES, NOTES_META: K_NOTES_META, ACT: K_ACT, SNAP: K_SNAP, OWNER: K_OWNER, ACTIVE: K_ACTIVE, STASH_PFX: STASH_PFX }
-  };
-  if (typeof module !== 'undefined' && module.exports) { module.exports = CORE; return; }
-
-  // ─────────────────────────────────────────────────────────────
-  // CÂBLAGE NAVIGATEUR
-  // ─────────────────────────────────────────────────────────────
-  var FIREBASE_CONFIG = {
-    apiKey: "AIzaSyDHscOXw3rLuhV6z1Cny-bdYCumqpnG7QE",
-    authDomain: "arvexa-fbf10.firebaseapp.com",
-    projectId: "arvexa-fbf10",
-    storageBucket: "arvexa-fbf10.firebasestorage.app",
-    messagingSenderId: "920108330053",
-    appId: "1:920108330053:web:f532d71cbc2c824bc7472c"
-  };
-  var SDK = 'https://www.gstatic.com/firebasejs/12.12.1/';
-
-  var LS = {
-    get: function (k, d) {
-      try { var v = root.localStorage.getItem(k); return v == null ? d : JSON.parse(v); }
-      catch (e) { return d; }
-    },
-    set: function (k, v) { try { root.localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} }
-  };
-
-  var state = {
-    uid: null, app: null, fs: null, authMod: null, fsMod: null,
-    totals: null, totalsPromise: null, hasCloudDoc: false, authAttached: false,
-    knownRead: Object.create(null),     // sections déjà connues du cloud/local (anti double arrayUnion)
-    pushTimer: null, pushInFlight: false, pushQueued: false, pushFailed: false,
-    lastStats: null, booted: false, lastLoginPushMs: 0,
-    pendingAdoption: false, legacyPending: null  // ✅ v1.2 coffre de l'appareil
-  };
-
-  function stashKey(uid, suffix) { return STASH_PFX + uid + suffix; }
-
-  function saveStash(uid) {
-    if (!uid) return;
-    LS.set(stashKey(uid, '_read'), LS.get(K_READ, []));
-    LS.set(stashKey(uid, '_notes'), LS.get(K_NOTES, {}));
-    LS.set(stashKey(uid, '_meta'), LS.get(K_NOTES_META, {}));
-    LS.set(stashKey(uid, '_act'), LS.get(K_ACT, {}));
-  }
-
-  // Restaure le stash du compte ; false si aucun stash (1ʳᵉ fois sur l'appareil)
-  function restoreStash(uid) {
-    var s = LS.get(stashKey(uid, '_read'), null);
-    if (s === null) return false;
-    LS.set(K_READ, Array.isArray(s) ? s : []);
-    LS.set(K_NOTES, LS.get(stashKey(uid, '_notes'), {}));
-    LS.set(K_NOTES_META, LS.get(stashKey(uid, '_meta'), {}));
-    LS.set(K_ACT, LS.get(stashKey(uid, '_act'), {}));
-    return true;
-  }
-
-  // v1.1 — reset COMPLET des clés de progression « live » : plus la snapshot
-  // de l'accueil (session + persist) qui survivait au changement de compte.
-  function resetLive() {
-    LS.set(K_READ, []);
-    LS.set(K_NOTES, {});
-    LS.set(K_NOTES_META, {});
-    LS.set(K_ACT, {});
-    LS.set(K_SNAP, {});
-    try { root.localStorage.removeItem('arvexa_index_snapshot_persist'); } catch (e) {}
-    try { root.sessionStorage.removeItem('arvexa_index_snapshot'); } catch (e) {}
-  }
-
-  // ── ✅ v1.2 — COFFRE DE L'APPAREIL + CONFIRMATION UNIQUE ──────────
-  // La sync v8.0 n'a jamais tourné : les progressions des élèves actuels
-  // ne vivent qu'en local. Quand un compte entrant trouve des données
-  // locales qui ne sont PAS les siennes (pas de stash, pas de session
-  // connue), elles sont mises au coffre PUIS proposées — jamais mélangées
-  // sans accord. Le coffre reste disponible pour un autre compte.
-
-  // Snapshot des clés live ; null si tout est vide (rien à protéger)
-  function snapshotLive() {
-    var read = LS.get(K_READ, []);
-    var notes = LS.get(K_NOTES, {});
-    var act = LS.get(K_ACT, {});
-    var hasRead = Array.isArray(read) && read.length > 0;
-    var hasNotes = notes && typeof notes === 'object' && Object.keys(notes).length > 0;
-    var hasAct = act && typeof act === 'object' && Object.keys(act).length > 0;
-    if (!hasRead && !hasNotes && !hasAct) return null;
-    return {
-      read: hasRead ? read : [],
-      notes: hasNotes ? notes : {},
-      meta: LS.get(K_NOTES_META, {}),
-      act: hasAct ? act : {},
-      snap: LS.get(K_SNAP, {})
-    };
-  }
-
-  // Archive un snapshot dans le coffre (conserve les refus existants)
-  function archiveToSlot(snapObj, freshRejections) {
-    if (!snapObj) return;
-    var prev = LS.get(K_LEGACY, null);
-    LS.set(K_LEGACY, {
-      read: snapObj.read || [], notes: snapObj.notes || {},
-      meta: snapObj.meta || {}, act: snapObj.act || {}, snap: snapObj.snap || {},
-      at: Date.now(),
-      rejectedBy: freshRejections ? [] : ((prev && prev.rejectedBy) || [])
-    });
-  }
-
-  function restoreSnapshot(s) {
-    if (!s) return;
-    LS.set(K_READ, Array.isArray(s.read) ? s.read : []);
-    LS.set(K_NOTES, s.notes || {});
-    LS.set(K_NOTES_META, s.meta || {});
-    LS.set(K_ACT, s.act || {});
-    LS.set(K_SNAP, s.snap || {});
-  }
-
-  /* Demande unique : « ces données sont-elles les tiennes ? »
-     Résout true (garder) / false (à zéro). Repli sûr hors modale : false
-     (isolation d'abord — le coffre reste disponible pour un autre compte). */
-  function askLegacy(uid) {
-    return new Promise(function (resolve) {
-      var done = false;
-      function finish(keep) {
-        if (done) return;
-        done = true;
-        LS.set(K_ASKED + uid, true); // une seule question par compte
-        resolve(keep);
-      }
-      try {
-        if (typeof window === 'undefined' || typeof window.arvexaConfirm !== 'function') { finish(false); return; }
-        window.arvexaConfirm({
-          title: 'Progression trouvée',
-          message: "Des données de progression existent déjà sur cet appareil. Sont-elles <strong>les tiennes</strong> ? « Garder » les transfère dans ce compte. « Non » démarre ce compte à zéro — elles restent récupérables par un autre compte de cet appareil.",
-          icon: '☁️',
-          confirmText: 'Oui, garder',
-          cancelText: 'Non, à zéro',
-          variant: 'primary',
-          onConfirm: function () { finish(true); },
-          onCancel: function () { finish(false); }
-        });
-      } catch (e) { finish(false); }
-    });
-  }
-
-  /* Arbitrage v1.2 (dans syncDown, compte entrant sans données cloud) :
-     candidate = legacyPending (live inattendu) OU coffre de l'appareil.
-     → confirmation unique ; Oui = adoption + upload ; Non = coffre gardé,
-       compte à zéro. Renvoie true si l'arbitrage a TOUT pris en charge
-       (le merge normal est court-circuité). */
-  function arbitrateLegacy(myUid, snapExists, cloudEmpty) {
-    var candidate = state.legacyPending || null;
-    state.legacyPending = null;
-    var slot = LS.get(K_LEGACY, null);
-    var slotUsable = !!(slot && Array.isArray(slot.read) && slot.read.length &&
-                        (slot.rejectedBy || []).indexOf(myUid) === -1);
-    if (candidate) archiveToSlot(candidate, false);   // le live inattendu rejoint le coffre
-    var usable = !!candidate || slotUsable;
-
-    // Compte déjà peuplé côté cloud → le cloud fait foi, jamais de question
-    if (snapExists && !cloudEmpty) return Promise.resolve(false);
-    if (!usable) return Promise.resolve(false);
-    if (LS.get(K_ASKED + myUid, false)) return Promise.resolve(false); // déjà interrogé
-
-    return askLegacy(myUid).then(function (keep) {
-      if (state.uid !== myUid) return true; // compte changé pendant la question
-      if (keep) {
-        restoreSnapshot(candidate || slot);
-        LS.set(K_LEGACY, { read: [], notes: {}, meta: {}, act: {}, snap: {}, at: Date.now(), rejectedBy: [] }); // coffre vidé (revendiqué)
-        push({ full: true }).then(function () {
-          emit({ phase: 'synced', merged: true, adopted: true, stats: state.lastStats });
-        });
-      } else {
-        var s2 = LS.get(K_LEGACY, null);
-        var rej = s2 && s2.rejectedBy ? s2.rejectedBy : [];
-        if (rej.indexOf(myUid) === -1) rej.push(myUid);
-        if (rej.length >= 3) { // 3 refus = données ambiguës → on nettoie
-          LS.set(K_LEGACY, { read: [], notes: {}, meta: {}, act: {}, snap: {}, at: Date.now(), rejectedBy: [] });
-        } else {
-          LS.set(K_LEGACY, { read: (s2 && s2.read) || [], notes: (s2 && s2.notes) || {}, meta: (s2 && s2.meta) || {}, act: (s2 && s2.act) || {}, snap: (s2 && s2.snap) || {}, at: (s2 && s2.at) || Date.now(), rejectedBy: rej });
-        }
-        push({ full: true }).then(function () {
-          emit({ phase: 'synced', merged: false, adopted: false });
-        });
-      }
-      return true;
-    });
-  }
-
-  function emit(detail) {
-    try { root.dispatchEvent(new CustomEvent('arvexa-progress-updated', { detail: detail || {} })); }
-    catch (e) { /* vieux navigateurs */ }
-  }
-
-  // ── Totaux (fichier généré, précaché par le SW → dispo hors-ligne) ──
-  function loadTotals() {
-    if (state.totals) return Promise.resolve(state.totals);
-    if (!state.totalsPromise) {
-      state.totalsPromise = fetch('./progress-totals.json', { cache: 'default' })
-        .then(function (r) { return r.ok ? r.json() : null; })
-        .then(function (j) { state.totals = j; return j; })
-        .catch(function () { return null; });
-    }
-    return state.totalsPromise;
-  }
-
-  // ── Firebase (paresseux — APRÈS le load pour ne pas devancer les modules
-  //    des pages qui appellent initializeFirestore avec un cache persistant) ──
-  var fbPromise = null;
-  function fb() {
-    if (fbPromise) return fbPromise;
-    fbPromise = Promise.all([
-      import(SDK + 'firebase-app.js'),
-      import(SDK + 'firebase-auth.js'),
-      import(SDK + 'firebase-firestore.js')
-    ]).then(function (mods) {
-      var appMod = mods[0], authMod = mods[1], fsMod = mods[2];
-      var app = null;
-      try { app = appMod.getApps().find(function (a) { return a.name === '[DEFAULT]'; }) || null; } catch (e) {}
-      if (!app) app = appMod.initializeApp(FIREBASE_CONFIG);
-      state.app = app; state.authMod = authMod; state.fsMod = fsMod;
-      // ✅ v1.1 — BUG BLOQUANT CORRIGÉ : « authMod » manquait dans l'objet
-      // renvoyé → attachAuth() plantait sur r.authMod.onAuthStateChanged
-      // (TypeError silencieux) → AUCUN handleLogin n'a jamais tourné en
-      // production : ni synchronisation, ni purge de données entre comptes.
-      // C'est la cause racine de la fuite de progression signalée.
-      return { app: app, auth: authMod.getAuth(app), fsMod: fsMod, authMod: authMod };
-    }).catch(function (e) {
-      fbPromise = null; // permettra de re-tenter (réseau)
-      throw e;
-    });
-    return fbPromise;
-  }
-
-  function cloudRef() {
-    if (!state.uid || !state.fsMod || !state.app) return null;
-    try {
-      var db = state.fsMod.getFirestore(state.app);
-      return state.fsMod.doc(db, 'users', state.uid, 'progression', 'course');
-    } catch (e) { return null; }
-  }
-
-  // ── ÉCRITURE (concurrente-sûre : merge + arrayUnion + champs par clé) ──
-  // v1.1 : garde anti-course — si le compte actif change pendant le
-  // aller-retour réseau, l'écriture est ANNULÉE (aucun croisement).
-  function buildCloudNotes() {
-    var notes = LS.get(K_NOTES, {});
-    var meta = LS.get(K_NOTES_META, {});
-    var out = {};
-    Object.keys(notes).forEach(function (k) {
-      var t = typeof notes[k] === 'string' ? notes[k] : '';
-      if (!t) return;
-      if (t.length > MAX_NOTE_LEN) t = t.slice(0, MAX_NOTE_LEN);
-      out[k] = { t: t, u: Number(meta[k]) || Date.now() };
-    });
-    return out;
-  }
-
-  function push(opts) {
-    opts = opts || {};
-    if (!state.uid) return Promise.resolve(false);
-    if (state.pushInFlight) { state.pushQueued = true; return Promise.resolve(false); }
-    state.pushInFlight = true;
-    var myUid = state.uid;             // ✅ v1.1 anti-course
-    var ref = cloudRef();
-    if (!ref) { state.pushInFlight = false; return Promise.resolve(false); }
-
-    return loadTotals().then(function (totals) {
-      if (state.uid !== myUid) return false; // compte changé → on n'écrit RIEN
-      var read = LS.get(K_READ, []);
-      // nouvelles clés uniquement (arrayUnion) — sauf adoption initiale (full)
-      var newKeys = opts.full ? read.slice() : read.filter(function (k) { return !state.knownRead[k]; });
-      state.knownRead = Object.create(null);
-      read.forEach(function (k) { state.knownRead[k] = 1; });
-
-      var data = {
-        notes: buildCloudNotes(),
-        dailyActivity: LS.get(K_ACT, {}),
-        stats: computeStats(read, totals),
-        syncedAtMs: Date.now(),
-        updatedAt: state.fsMod.serverTimestamp()
-      };
-      // readParts : arrayUnion des SEULES nouvelles clés (concurrent-sûre) ;
-      // en adoption initiale (full) → tableau complet, même vide (le doc
-      // créé respecte la règle « readParts is list »).
-      if (opts.full || !state.hasCloudDoc) {
-        data.readParts = read;
-      } else if (newKeys.length) {
-        data.readParts = state.fsMod.arrayUnion.apply(null, newKeys);
-      }
-
-      var p = state.fsMod.setDoc(ref, data, { merge: true });
-      return p.then(function () {
-        state.pushFailed = false;
-        saveStash(state.uid);
-        state.lastStats = data.stats;
-        emit({ phase: 'pushed', stats: data.stats });
-        return true;
-      });
-    }).catch(function (e) {
-      state.pushFailed = true; // re-tenté sur 'online' / prochaine action
-      try { console.warn('[ArvexaSync] push différé:', e && (e.code || e.message)); } catch (e2) {}
-      return false;
-    }).then(function (ok) {
-      state.pushInFlight = false;
-      if (state.pushQueued && state.uid === myUid) { state.pushQueued = false; push(); }
-      else if (state.pushQueued) { state.pushQueued = false; }
-      return ok;
-    });
-  }
-
-  // ── LECTURE + FUSION (à la connexion) ──
-  // v1.1 : garde anti-course — un syncDown lancé pour le compte A et qui se
-  // résout APRÈS un passage au compte B n'écrit plus les données de A en
-  // local ni dans le doc de B (l'ancien garde « !state.uid » laissait passer).
-  function syncDown() {
-    var myUid = state.uid;             // ✅ v1.1 anti-course
-    var ref = cloudRef();
-    if (!ref) return Promise.resolve(false);
-    return state.fsMod.getDoc(ref).then(function (snap) {
-      if (!state.uid || state.uid !== myUid) return false; // compte changé/déco
-
-      // ✅ v1.2 — arbitrage du coffre de l'appareil AVANT toute fusion :
-      // un compte entrant sans données cloud réelles se voit PROPOSER les
-      // données locales inattendues (jamais mélangées sans son accord).
-      var cloudData = snap.exists() ? (snap.data() || {}) : null;
-      var cloudEmpty = !cloudData || !(cloudData.readParts || []).length;
-      if (state.pendingAdoption || LS.get(K_LEGACY, null)) {
-        return arbitrateLegacy(myUid, !!snap.exists(), cloudEmpty)
-          .then(function (handled) {
-            if (handled) return true;
-            if (state.uid !== myUid) return false;
-            return finishSyncDown(myUid, snap);
-          });
-      }
-      return finishSyncDown(myUid, snap);
-    }).catch(function (e) {
-      try { console.warn('[ArvexaSync] syncDown différé:', e && (e.code || e.message)); } catch (e2) {}
-      emit({ phase: 'offline' });
-      return false;
-    });
-  }
-
-  // Fusion normale (exécutée après l'arbitrage éventuel) — même garde uid.
-  function finishSyncDown(myUid, snap) {
-    if (!state.uid || state.uid !== myUid) return Promise.resolve(false);
-    var today = CORE.dayStr(new Date());
-    var mergedSomething = false;
-
-    if (snap.exists()) {
-      state.hasCloudDoc = true;
-      var cloud = snap.data() || {};
-
-      // 1. sections lues (union)
-      var localRead = LS.get(K_READ, []);
-      var mergedRead = CORE.mergeReadParts(localRead, cloud.readParts);
-      if (mergedRead.length !== localRead.length) {
-        var added = mergedRead.length - localRead.length;
-        var snapAdj = CORE.adjustSnapForMerge(LS.get(K_SNAP, {}), added, today);
-        if (snapAdj) LS.set(K_SNAP, snapAdj);
-        LS.set(K_READ, mergedRead);
-        mergedSomething = true;
-      }
-      mergedRead.forEach(function (k) { state.knownRead[k] = 1; });
-
-      // 2. notes (par clé, édition la plus récente gagne)
-      var mn = CORE.mergeNotes(LS.get(K_NOTES, {}), LS.get(K_NOTES_META, {}), cloud.notes);
-      if (mn.changed) {
-        LS.set(K_NOTES, mn.notes);
-        LS.set(K_NOTES_META, mn.meta);
-        mergedSomething = true;
-      }
-
-      // 3. activité quotidienne (max par jour)
-      var ma = CORE.mergeActivity(LS.get(K_ACT, {}), cloud.dailyActivity);
-      if (ma.changed) { LS.set(K_ACT, ma.activity); mergedSomething = true; }
-    }
-
-    return push({ full: !snap.exists() || mergedSomething }).then(function () {
-      emit({ phase: 'synced', merged: mergedSomething, stats: state.lastStats });
-      return mergedSomething;
-    });
-  }
-
-  // ── CYCLE DE VIE COMPTE ──
-  // ✅ v1.1 — ISOLATION STRICTE (signalement propriétaire : un compte tout
-  // neuf affichait la progression de l'autre compte). Règles :
-  //   • le compte entrant a UN STASH (il est déjà venu sur cet appareil) →
-  //     on restaure SON stash : c'est LE sien, jamais celui d'un autre ;
-  //   • pas de stash et même compte (refresh) → le live est déjà le sien ;
-  //   • pas de stash et compte DIFFÉRENT/inconnu → données locales VIDÉES
-  //     (l'ancienne « adoption » v8.0 — qui transférait le local au nouveau
-  //     compte — est supprimée : c'est elle qui faisait fuiter), puis
-  //     syncDown() rapatrie UNIQUEMENT le doc cloud de CE compte.
-  function handleLogin(user) {
-    var uid = user.uid;
-    var prevActive = LS.get(K_ACTIVE, null);
-    var prevOwner = LS.get(K_OWNER, null);
-    state.pendingAdoption = false;   // ✅ v1.2
-    state.legacyPending = null;
-
-    if (prevActive && prevActive !== uid) {
-      saveStash(prevActive); // l'ancien compte actif repart dans son stash
-    } else if (prevOwner && prevOwner !== uid && prevActive === uid) {
-      saveStash(uid); // filet : live = owner sortant sans marque active
-    }
-
-    var sameAccount = (prevOwner === uid) || (prevActive === uid);
-    var hadStash = restoreStash(uid); // SON stash s'il existe (multi-comptes)
-    if (!hadStash && !sameAccount) {
-      // ✅ v1.2 — compte inconnu sans stash : JAMAIS de données héritées
-      // silencieusement. Le live inattendu part au COFFRE de l'appareil et
-      // sera PROPOSÉ au compte entrant (confirmation unique) après lecture
-      // de son document cloud (syncDown → arbitrateLegacy).
-      state.legacyPending = snapshotLive();
-      resetLive();
-      state.pendingAdoption = true;
-    }
-
-    LS.set(K_OWNER, uid);
-    LS.set(K_ACTIVE, uid);
-    state.uid = uid;
-    state.knownRead = Object.create(null);
-    LS.get(K_READ, []).forEach(function (k) { state.knownRead[k] = 1; });
-
-    emit({ phase: 'login', fresh: !sameAccount }); // les pages re-rendent avec les données du bon compte
-    syncDown();
-  }
-
-  function handleLogout() {
-    var prev = LS.get(K_ACTIVE, null);
-    if (prev) saveStash(prev);
-    LS.set(K_ACTIVE, null);
-    state.uid = null;
-    state.knownRead = Object.create(null);
-    state.pendingAdoption = false; // ✅ v1.2
-    state.legacyPending = null;
-  }
-
-  // ── API PUBLIQUE (lecture.html et les pages) ──
-  function notifyChange(kind, key) {
-    if (!state.uid) return; // non connecté : local seulement (comportement historique)
-    saveStash(state.uid);
-    if (kind === 'note') {
-      if (state.pushTimer) clearTimeout(state.pushTimer);
-      state.pushTimer = setTimeout(function () { state.pushTimer = null; push(); }, PUSH_DELAY_NOTES);
-    } else {
-      push(); // une section lue = write immédiat (léger : 1 clé en arrayUnion)
-    }
-  }
-
-  function chapterTotal(subject, chapterIdx) {
-    var t = state.totals;
-    if (!t || !t.subjects || !t.subjects[subject]) return 0;
-    var ch = (t.subjects[subject].chapters || [])[Number(chapterIdx)];
-    return ch ? ch.total : 0;
-  }
-
-  function subjectTotals(subject) {
-    var t = state.totals;
-    if (!t || !t.subjects || !t.subjects[subject]) return null;
-    return t.subjects[subject];
-  }
-
-  function getStats() { return state.lastStats; }
-
-  // ── DÉMARRAGE (après 'load' : les modules des pages ont déjà fait
-  //    initializeFirestore → getFirestore() renverra la même instance) ──
-  function attachAuth() {
-    return fb().then(function (r) {
-      if (state.authAttached) return;
-      state.authAttached = true;
-      r.authMod.onAuthStateChanged(r.auth, function (user) {
-        if (user) handleLogin(user);
-        else handleLogout();
-      });
-    });
-  }
-
-  function boot() {
-    if (state.booted) return;
-    state.booted = true;
-    loadTotals();
-    attachAuth().catch(function (e) { /* hors-ligne au démarrage : local tel quel,
-      attachAuth() est re-tenté à l'événement 'online' */
-      try { console.warn('[ArvexaSync] attach auth différé:', e && (e.code || e.message || e)); } catch (e2) {}
-    });
-
-    root.addEventListener('online', function () {
-      if (!state.authAttached) { attachAuth().catch(function () {}); return; }
-      if (state.uid && state.pushFailed) push();
-      else if (state.uid) syncDown();
-    });
-    root.addEventListener('offline', function () { state.pushFailed = true; });
-    root.addEventListener('visibilitychange', function () {
-      if (root.document.visibilityState === 'visible' && state.uid && state.pushFailed) push();
-    });
-  }
-
-  root.ArvexaProgress = {
-    notifyChange: notifyChange,
-    chapterTotal: chapterTotal,
-    subjectTotals: subjectTotals,
-    getStats: getStats,
-    loadTotals: loadTotals,
-    version: '1.2'
-  };
-
-  if (root.document.readyState === 'complete') {
-    setTimeout(boot, 0);
-  } else {
-    root.addEventListener('load', function () { setTimeout(boot, 0); });
-  }
-})(typeof self !== 'undefined' ? self : this);
-
-</script><!-- ✅ v8.0 sync Firebase des progressions (par compte) -->
+<script src="arvx-ai.js" defer></script><!-- ✅ v8.38 — kit IA (OCR photos, pages PDF) pour le bouton Ajouter -->
+<script src="arvexa-sync.js" defer></script><!-- ✅ v8.0 sync Firebase des progressions (par compte) -->
 <script src="arvexa-streak.js" defer></script><!-- ✅ v8.91 — série 🔥 TEMPS RÉEL (flamme Snapchat du tableau de bord) -->
 <title>ARVEXA — Résumé</title>
     <link rel="preconnect" href="https://firestore.googleapis.com" crossorigin>
@@ -4150,49 +3097,6 @@ select:focus-visible,
 
     .mmap-card:active { cursor: grabbing; box-shadow: 0 8px 26px rgba(0, 0, 0, 0.42); }
 
-    /* ── ✅ v10.9 — CARTES MENTALES VIVANTES (demande propriétaire :
-       « on va rendre les choses plus animé ») ── */
-    /* 1) Apparition en cascade : chaque carte monte et se dépose une à une */
-    .mmap-card {
-      animation: mmCardIn .55s cubic-bezier(.34, 1.56, .64, 1) both;
-      animation-delay: calc(var(--i, 0) * 70ms + 140ms);
-      transition: box-shadow .25s ease, transform .3s cubic-bezier(.34, 1.56, .64, 1);
-    }
-    @keyframes mmCardIn {
-      from { opacity: 0; transform: scale(.55) translateY(14px); }
-      to   { opacity: 1; transform: scale(1) translateY(0); }
-    }
-    /* 2) La carte mère respire doucement (elle est le cœur de la carte) */
-    .mmap-card.root { animation: mmCardIn .55s cubic-bezier(.34, 1.56, .64, 1) both, mmRootBreathe 3.6s ease-in-out 1.2s infinite; }
-    @keyframes mmRootBreathe {
-      0%, 100% { box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35); }
-      50%      { box-shadow: 0 6px 30px rgba(224, 184, 74, 0.45); }
-    }
-    /* 3) Carte saisie : elle grandit et se détache pendant le drag */
-    .mmap-card.mm-drag {
-      animation: none;
-      transform: scale(1.07);
-      box-shadow: 0 14px 40px rgba(0, 0, 0, 0.55);
-      cursor: grabbing;
-      z-index: 30;
-    }
-    /* 4) Au relâchement : micro-rebond élastique */
-    .mmap-card.mm-settle { animation: mmSettle .45s cubic-bezier(.34, 1.8, .64, 1) both; }
-    @keyframes mmSettle {
-      0% { transform: scale(1.07); }
-      55% { transform: scale(.965); }
-      100% { transform: scale(1); }
-    }
-    /* 5) Liaisons dessinées progressivement à l'apparition */
-    .mmap-lines path.mm-draw {
-      transition: stroke-dashoffset .7s cubic-bezier(.3, .8, .4, 1);
-    }
-    @media (prefers-reduced-motion: reduce) {
-      .mmap-card, .mmap-card.root { animation: none; }
-      .mmap-card.mm-settle { animation: none; }
-      .mmap-lines path.mm-draw { transition: none; stroke-dasharray: none !important; stroke-dashoffset: 0 !important; }
-    }
-
     .mmap-card .mm-num {
       position: absolute;
       left: 9px; top: 9px;
@@ -4811,7 +3715,10 @@ select:focus-visible,
 
 <header class="header">
   <div class="header-left">
-    <button class="back-btn" id="backBtn" aria-label="Retour" title="Retour">
+    <button class="menu-toggle" id="menuToggle" aria-label="Ouvrir le menu" aria-expanded="false" aria-controls="arvxSidebar">
+      <i class="fas fa-bars"></i>
+    </button>
+    <button class="back-btn hidden" id="backBtn" aria-label="Retour">
       <i class="fas fa-arrow-left"></i>
     </button>
     <span class="header-divider" aria-hidden="true"></span>
@@ -4887,67 +3794,7 @@ window.firebaseAuth = auth;
 window.ARVX_AI_AUTH_PROVIDER = async () => (auth.currentUser ? await getIdToken(auth.currentUser, true) : null);
 
 const MIN_CONTENT_LENGTH = 40;
-const MAX_CONTENT_LENGTH = 4000; // ✅ v10.10 — réduit de 30000 à 4000 caractères (~650 mots) : allègement volontaire pour économiser les tokens des modèles gratuits et éviter les pannes. Aligné serveur (api/progress.js).
-/* ✅ v10.9 — SONS DISCRETS ARVEXA (demande propriétaire : « concernant les
-   sons … c'est à toi de les idées où les sons vont bien ») :
-   moteur Web Audio INLINE (zéro fichier, zéro réseau, zéro latence).
-   - débloqué au 1er geste utilisateur (politique navigateurs mobiles)
-   - très faible volume, enveloppes douces : accompagne, ne surprend pas
-   - réglage persistant : localStorage arvexa_sounds = 'on' | 'off' (défaut : on)
-   Points d'insertion de la page :
-     extraction terminée → 'ding' · analyse terminée → 'chime'
-     carte mentale posée → 'pop' · interruption → 'err' */
-window.ARVX_SND = (function () {
-  let ctx = null;
-  let unlocked = false;
-  function ensure() {
-    if (!ctx) {
-      try { ctx = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { return null; }
-    }
-    if (ctx && ctx.state === 'suspended') { try { ctx.resume(); } catch (e) {} }
-    return ctx;
-  }
-  ['pointerdown', 'touchstart', 'keydown'].forEach((ev) => {
-    window.addEventListener(ev, () => { ensure(); unlocked = true; }, { once: true, passive: true });
-  });
-  function tone(freq, dur, type, vol, delay, slide) {
-    const c = ensure(); if (!c) return;
-    const t0 = c.currentTime + (delay || 0);
-    const o = c.createOscillator(); const g = c.createGain();
-    o.type = type || 'sine';
-    o.frequency.setValueAtTime(freq, t0);
-    if (slide) o.frequency.exponentialRampToValueAtTime(slide, t0 + dur);
-    g.gain.setValueAtTime(0.0001, t0);
-    g.gain.exponentialRampToValueAtTime(vol || 0.10, t0 + 0.02);
-    g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
-    o.connect(g); g.connect(c.destination);
-    o.start(t0); o.stop(t0 + dur + 0.05);
-  }
-  const SOUNDS = {
-    ding:  () => { tone(880, 0.16, 'sine', 0.085); tone(1318, 0.20, 'sine', 0.065, 0.09); },
-    chime: () => { [523.25, 659.25, 783.99, 1046.5].forEach((f, i) => tone(f, 0.30, 'sine', 0.075, i * 0.11)); },
-    pop:   () => tone(320, 0.09, 'triangle', 0.11, 0, 170),
-    tick:  () => tone(1050, 0.05, 'sine', 0.04),
-    err:   () => { tone(220, 0.22, 'sine', 0.09); tone(183, 0.26, 'sine', 0.08, 0.15); },
-    click: () => tone(660, 0.05, 'sine', 0.045),
-    /* ✅ v10.10 — sons premium doux : démarrage d'analyse, succès, QCM */
-    start:   () => { tone(392, 0.10, 'sine', 0.055); tone(523.25, 0.16, 'sine', 0.055, 0.09); },
-    success: () => { [587.33, 698.46, 880, 1174.66].forEach((f, i) => tone(f, 0.34, i === 3 ? 'sine' : 'triangle', 0.06, i * 0.12)); },
-    good:    () => { tone(783.99, 0.10, 'sine', 0.07); tone(1046.5, 0.16, 'sine', 0.06, 0.08); },
-    bad:     () => { tone(311.13, 0.12, 'triangle', 0.05); tone(246.94, 0.16, 'triangle', 0.05, 0.09); }
-  };
-  return {
-    play(name) {
-      try {
-        if (localStorage.getItem('arvexa_sounds') === 'off') return;
-        if (!ctx && !unlocked) return;
-        if (SOUNDS[name]) SOUNDS[name]();
-      } catch (e) {}
-    },
-    set(on) { try { localStorage.setItem('arvexa_sounds', on ? 'on' : 'off'); } catch (e) {} }
-  };
-})();
-
+const MAX_CONTENT_LENGTH = 2500; // calibré IA : taille que l'analyse traite sans problème
 
 var SUBJECTS = {
   mathematiques: { label: 'Mathématiques', emoji: '📐', profile: 'scientific' },
@@ -5334,10 +4181,7 @@ function updateHeader() {
 }
 
 function updateBackButton() {
-  /* ✅ v10.6 — bouton Retour TOUJOURS VISIBLE (demande du propriétaire :
-     « Maintenant ajoute le bouton Retour »). Le comportement vit dans le
-     handler du clic : vue interne = remonte la hiérarchie (hash) ;
-     vue d'accueil du Résumé = SORTIR → REVENIR À L'ACCUEIL (règle v9.3). */
+  $('backBtn').classList.toggle('hidden', state.view === 'notebooks');
 }
 
 window.addEventListener('hashchange', () => applyRoute(routeFromHash()));
@@ -5469,27 +4313,17 @@ function renderStatsCard(data) {
    délavée = aucun effort encore marqué aujourd'hui (série en danger). */
 function statStreakNow(data) {
   let s = 0, active = false;
-  let srv = 0;
   try {
     const d = (data && data.streak) || {};
-    srv = Math.max(0, Math.floor(Number(d.current || d.count || 0)));
+    s = Math.max(0, Math.floor(Number(d.current || d.count || 0)));
   } catch (e) {}
   try {
     if (window.ARVEXA_STREAK && typeof ARVEXA_STREAK.get === 'function') {
       const l = ARVEXA_STREAK.get();
-      /* ✅ v9.8 — AFFICHAGE STABLE : une seule règle sur tout le site
-         (ARVEXA_STREAK.display = max(serveur, local)) — la flamme ne peut
-         plus basculer entre deux valeurs ni retomber à 0 pendant une
-         session (le serveur et le module local ne sont plus des sources
-         concurrentes). */
-      s = (window.ARVEXA_STREAK.display && typeof ARVEXA_STREAK.display === 'function')
-        ? ARVEXA_STREAK.display(srv)
-        : Math.max(l.count || 0, srv);
+      if (l && l.count > s) s = l.count;
       active = !!l.activeToday;
-    } else {
-      s = srv;
     }
-  } catch (e) { s = srv; }
+  } catch (e) {}
   return { count: s, activeToday: active };
 }
 function renderStatStreak(data) {
@@ -5514,21 +4348,7 @@ function refreshStatStreakLive() {
   const st = statStreakNow(data);
   const zero = st.count <= 0;
   const cls = zero ? ' zero' : (st.activeToday ? ' lit' : ' lit risk');
-  /* ✅ v9.8 — MISE À JOUR EN PLACE (anti-clignotement) : on ne reconstruit
-     JAMAIS le nœud — la flamme, le nombre et la classe ne sont touchés que
-     s'ils changent réellement. Fini le « s'affiche → disparaît → réapparaît »
-     à chaque événement de série ou repaint du tableau de bord. */
-  const flame = el.querySelector('.stat-streak-flame');
-  const num = el.querySelector('.stat-num');
-  if (flame) {
-    const next = ('stat-streak-flame' + cls);
-    if (flame.className !== next) flame.className = next;
-  }
-  if (num && num.textContent !== String(st.count)) num.textContent = String(st.count);
-  const tip = zero ? 'Fais une activité aujourd\'hui pour démarrer ta série'
-    : (st.activeToday ? 'Série vivante — continue demain pour la garder'
-    : 'Révise aujourd\'hui pour ne pas perdre ta série');
-  if (el.getAttribute('title') !== tip) el.setAttribute('title', tip);
+  el.innerHTML = `<span class="stat-streak-flame${cls}" aria-hidden="true">🔥</span><span class="stat-num">${st.count}</span><span class="stat-lbl">Série</span>`;
 }
 try { window.addEventListener('arvexa-streak-change', refreshStatStreakLive); } catch (e) {}
 
@@ -6409,7 +5229,6 @@ function bindQcmShort(rootEl) {
         if (txt) txt.textContent = good === total
           ? `Sans faute — ${good}/${total} ! Tu maîtrises cette partie.`
           : `${good}/${total} bonnes réponses — relis les explications puis rejoue les points manqués.`;
-        if (good === total) { try { if (window.ARVX_SND) ARVX_SND.play('chime'); } catch (e0) {} } /* ✅ v10.10 — sans faute : carillon */
       }
     };
     items.forEach((item) => {
@@ -6426,8 +5245,6 @@ function bindQcmShort(rootEl) {
             else o.classList.add('dim');
           });
           item.querySelector('.qcmz-why')?.classList.add('show');
-          /* ✅ v10.10 — feedback sonore doux : bonne réponse → montée, erreur → descente */
-          try { if (window.ARVX_SND) ARVX_SND.play(pick === answer ? 'good' : 'bad'); } catch (e0) {}
           wrap.dataset.done = String(Number(wrap.dataset.done || 0) + 1);
           if (pick === answer) wrap.dataset.good = String(Number(wrap.dataset.good || 0) + 1);
           update();
@@ -6577,7 +5394,7 @@ function renderMindmap(mm, posKey) {
     const cls = nd.level === 0 ? 'root' : (nd.level === 1 ? 'br' : 'kid');
     // ✅ v8.73a — la teinte passe par data-mm (palette CSS double sombre/clair)
     // au lieu d'inliner --mm-fg clair sur chaque carte (illisible en clair).
-    const pos = `left:${nd.x.toFixed(1)}px;top:${nd.y.toFixed(1)}px;--i:${nd.idx || 0};`;
+    const pos = `left:${nd.x.toFixed(1)}px;top:${nd.y.toFixed(1)}px;`;
     const tint = (nd.colorIdx !== undefined && nd.level > 0) ? ` data-mm="${nd.colorIdx}"` : '';
     const tap = nd.level === 0 ? 'Carte mère' : (nd.level === 1 ? 'Branche — explication' : 'Explication');
     return `<button type="button" class="mmap-card ${cls}" style="${pos}"${tint} data-node="${nd.id}" draggable="false">
@@ -6739,33 +5556,6 @@ function bindMindmap(rootEl) {
     };
     redraw();
 
-    /* ✅ v10.9 — INTRO ANIMÉE : les liaisons se « dessinent » une à une
-       (stroke-dashoffset) après l'apparition des cartes. Appliqué UNE FOIS :
-       les redraw suivants (drag) régénèrent des paths simples sans animation. */
-    const mmIntroDraw = () => {
-      if (!svg) return;
-      const paths = Array.from(svg.querySelectorAll('path'));
-      paths.forEach((p, i) => {
-        let len = 0;
-        try { len = p.getTotalLength(); } catch (e) { return; }
-        if (!len) return;
-        p.classList.add('mm-draw');
-        p.style.strokeDasharray = String(len);
-        p.style.strokeDashoffset = String(len);
-        p.style.transitionDelay = `${(i * 90).toFixed(0)}ms`;
-      });
-      requestAnimationFrame(() => requestAnimationFrame(() => {
-        paths.forEach((p) => { if (p.style.strokeDashoffset) p.style.strokeDashoffset = '0'; });
-      }));
-      // après l'intro : on retire le dasharray (artefacts de zoom sans lui)
-      setTimeout(() => {
-        paths.forEach((p) => { p.style.strokeDasharray = ''; p.style.strokeDashoffset = ''; p.style.transitionDelay = ''; });
-      }, paths.length * 90 + 1100);
-    };
-    if (!matchMedia || !matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      setTimeout(mmIntroDraw, 80);
-    }
-
     const savePositions = () => {
       if (!wrap.__mmMeta || !wrap.__mmMeta.posKey) return;
       const saved = {};
@@ -6786,10 +5576,6 @@ function bindMindmap(rootEl) {
         const ce = e.target.closest ? e.target.closest('.mmap-card') : null;
         const nd = ce ? byId[ce.dataset.node] : null;
         dragCard = nd ? { el: ce, nd } : null;
-        if (dragCard) {
-          /* ✅ v10.9 — la carte saisie se détache visuellement du reste */
-          try { ce.classList.add('mm-drag'); } catch (err) {}
-        }
       }
       if (pts.size === 2) {
         dragCard = null; // pincement = zoom, jamais un déplacement de carte
@@ -6838,15 +5624,6 @@ function bindMindmap(rootEl) {
           openMindmapModal(dragCard.nd, wrap.__mmMeta || null);
         } else if (wrap.__mmDirty) {
           savePositions(); // ✅ positions trouvées à la prochaine visite
-          /* ✅ v10.9 — la carte « se pose » : micro-rebond + son discret */
-          try {
-            dragCard.el.classList.remove('mm-drag');
-            dragCard.el.classList.add('mm-settle');
-            setTimeout(() => { try { dragCard.el.classList.remove('mm-settle'); } catch (e) {} }, 520);
-          } catch (err) {}
-          try { if (window.ARVX_SND) ARVX_SND.play('pop'); } catch (err) {}
-        } else {
-          try { dragCard.el.classList.remove('mm-drag'); } catch (err) {}
         }
         dragCard = null;
         wrap.__mmDirty = false;
@@ -8159,47 +6936,32 @@ async function acExtractPdfText(file, onProgress) {
 // extraire les éléments sur une image, des photos de mon cahier ») : lots de
 // 2 (au lieu de 4) — chaque page reçoit toute l'attention du modèle, ce qui
 // change tout pour le manuscrit ; si un lot résiste, redécoupage image par
-// image. Chaque lot est retenté (2 essais) : l'important est d'EXTRAIRE.
-// ✅ v10.1 — EXTRACTION RAPIDE : les lots partent EN PARALLÈLE (3 filets
-// concurrents). Avant : N images = N/2 lots SÉQUENTIELS × (2 essais × 46 s
-// budget serveur) → plusieurs images pouvaient dépasser la patience de
-// n'importe quel élève. Maintenant : TOUS les lots travaillent EN MÊME
-// TEMPS — une page de cahier = une seule course serveur (6-15 s), un paquet
-// de 6 photos ≈ la durée d'UN lot. Chaque lot garde ses 2 essais + le
-// redécoupage image par image (zéro perte), le tout dans un budget global
-// de 2 minutes maximum — la cible demandée (1 min 30 – 2 min).
+// image. Chaque lot est retenté (3 essais) : l'important est d'EXTRAIRE.
 // ✅ v8.41 — POURCENTAGE FIABLE : le % n'avance QU'À chaque lot TERMINÉ.
 // onProgress(done, total, partialText) → après chaque lot fini (+ texte
 // partiel accumulé pour la file) ; onBatchStart(b, total) → label seulement.
 async function acOcrImages(images, onProgress, onBatchStart) {
-  const cancelled = () => window.__acJobApi && window.__acJobApi.cancelled();
-  const cancelErr = () => Object.assign(new Error('Annulé'), { code: 'AC_CANCELLED' });
   const batches = [];
   for (let i = 0; i < images.length; i += 2) batches.push(images.slice(i, i + 2));
   const askOnce = async (imgs) => {
     const r = await window.ARVX_AI.ask('image', { mode: 'ocr', images: imgs });
     return String(r?.data?.text || '').trim();
   };
-  const parts = new Array(batches.length).fill('');
+  const parts = [];
   const failedImages = [];
-  let done = 0;
-  const report = () => {
-    if (onProgress) onProgress(done, batches.length, parts.filter(Boolean).join('\n\n'));
-  };
-  if (onBatchStart) onBatchStart(0, batches.length);
-
-  const runBatch = async (b) => {
-    if (cancelled()) throw cancelErr();
+  for (let b = 0; b < batches.length; b++) {
+    if (window.__acJobApi && window.__acJobApi.cancelled()) throw Object.assign(new Error('Annulé'), { code: 'AC_CANCELLED' }); // ✅ v8.40
+    if (onBatchStart) onBatchStart(b, batches.length);
     const imgs = batches[b];
     let t = '';
-    for (let tries = 0; tries < 2 && !t; tries++) {
+    for (let tries = 0; tries < 3 && !t; tries++) {
       try { t = await askOnce(imgs); }
-      catch (e) { if (tries < 1) await new Promise((r) => setTimeout(r, 1200)); }
+      catch (e) { if (tries < 2) await new Promise((r) => setTimeout(r, 1200)); }
     }
     if (!t && imgs.length > 1) {
       const chunk = [];
       for (const im of imgs) {
-        if (cancelled()) throw cancelErr();
+        if (window.__acJobApi && window.__acJobApi.cancelled()) throw Object.assign(new Error('Annulé'), { code: 'AC_CANCELLED' }); // ✅ v8.40
         let one = '';
         for (let tries = 0; tries < 2 && !one; tries++) {
           try { one = await askOnce([im]); }
@@ -8213,57 +6975,27 @@ async function acOcrImages(images, onProgress, onBatchStart) {
       t = chunk.join('\n\n');
     }
     // ✅ v8.42 — ZÉRO PERTE : chaque image qui n'a rien donné est retenue pour
-    // une ULTIME tentative individuelle après la course (3e sécurité).
+    // une ULTIME tentative individuelle après la boucle (3e sécurité).
     if (!t) failedImages.push(...imgs);
-    parts[b] = t;
-    done++;
+    if (t) parts.push(t);
     // ✅ v8.41 — le pourcentage avance ICI (lot réellement terminé), jamais avant
-    report();
-  };
-
-  // ✅ v10.1 — file de travail à 3 lots concurrents (jamais plus : le
-  // serveless reste serein, la course serveur fait le reste).
-  const CONC = Math.min(3, batches.length);
-  let next = 0;
-  const worker = async () => {
-    while (true) {
-      const b = next++;
-      if (b >= batches.length) return;
-      await runBatch(b);
-    }
-  };
-  await Promise.all(Array.from({ length: CONC }, worker));
-
+    if (onProgress) onProgress(b + 1, batches.length, parts.join('\n\n'));
+  }
   if (failedImages.length > 0) {
     if (onBatchStart) onBatchStart(batches.length, batches.length + 1);
-    // ✅ v10.1 — l'ultime ressaie est AUSSI parallèle (2 essais chacun)
-    const rescued = new Array(failedImages.length).fill('');
-    let rd = 0;
-    const rescueOne = async (k) => {
-      const im = failedImages[k];
-      if (cancelled()) throw cancelErr();
+    const chunk = [];
+    for (const im of failedImages) {
+      if (window.__acJobApi && window.__acJobApi.cancelled()) throw Object.assign(new Error('Annulé'), { code: 'AC_CANCELLED' });
       let one = '';
       for (let tries = 0; tries < 2 && !one; tries++) {
         try { one = await askOnce([im]); }
         catch (e) { if (tries < 1) await new Promise((r) => setTimeout(r, 1500)); }
       }
-      rescued[k] = one;
-      rd++;
-      if (onProgress) onProgress(batches.length + rd, batches.length + 1, parts.concat(rescued.filter(Boolean)).filter(Boolean).join('\n\n'));
-    };
-    let rn = 0;
-    const rworker = async () => {
-      while (true) {
-        const k = rn++;
-        if (k >= failedImages.length) return;
-        await rescueOne(k);
-      }
-    };
-    await Promise.all(Array.from({ length: Math.min(3, failedImages.length) }, rworker));
-    const chunk = rescued.filter(Boolean);
+      if (one) chunk.push(one);
+    }
     if (chunk.length) {
       parts.push(chunk.join('\n\n'));
-      report();
+      if (onProgress) onProgress(batches.length + 1, batches.length + 1, parts.join('\n\n'));
     }
   }
   // Rien du tout après tous les secours → erreur CLAIRE (jamais un faux succès)
@@ -8272,7 +7004,6 @@ async function acOcrImages(images, onProgress, onBatchStart) {
   }
   return parts.join('\n\n');
 }
-
 
 // ══════════════════════════════════════════════════════════════
 // ✅ v8.40 — JOB D'EXTRACTION EN ARRIÈRE-PLAN + POURCENTAGE FIABLE
@@ -8416,29 +7147,6 @@ function acJobStep(pct, label) {
   acMirrorSet({ status: 'running', kind: acJob.kind, pct: acJob.pct, label: acJob.label });
 }
 
-/* ✅ v9.00 — CHRONO LIVE : secondes écoulées affichées pendant TOUT le job
-   (préparation des images, lots OCR, lecture du PDF). L'élève voit que ça
-   avance — plus jamais l'impression d'un écran figé. */
-let acElapsedTimer = null;
-let acElapsedT0 = 0;
-function acElapsedBegin() {
-  acElapsedT0 = Date.now();
-  if (acElapsedTimer) clearInterval(acElapsedTimer);
-  acElapsedTimer = setInterval(() => {
-    const el = document.getElementById('acElapsed');
-    if (!el) return;
-    const s = Math.floor((Date.now() - acElapsedT0) / 1000);
-    el.textContent = s < 60
-      ? `${s} s écoulées`
-      : `${Math.floor(s / 60)} min ${String(s % 60).padStart(2, '0')} s écoulées`;
-  }, 1000);
-  const el = document.getElementById('acElapsed');
-  if (el) el.textContent = '0 s écoulées';
-}
-function acElapsedStop() {
-  if (acElapsedTimer) { clearInterval(acElapsedTimer); acElapsedTimer = null; }
-}
-
 function acJobBegin(kind, label) {
   acJob.active = true;
   acJob.kind = kind;
@@ -8446,7 +7154,6 @@ function acJobBegin(kind, label) {
   acJob.pct = 0;
   acJob.label = label;
   acJob.partText = '';
-  acElapsedBegin(); // ✅ v9.00 — chrono live dès le début du job
   acJob.ctx = __acOpenCtx;             // ✅ v8.41 — le contexte est figé au début
   acJob.ctxLabel = (acJob.ctx && SUBJECTS[acJob.ctx.subject]) ? SUBJECTS[acJob.ctx.subject].label : '';
   // ✅ v8.41 — ZÉRO PERTE : l'extraction est enregistrée dans la file des
@@ -8484,11 +7191,7 @@ function acJobText(partial) {
 function acJobEnd(label) {
   acJob.pct = 100;
   if (label) acJob.label = label;
-  acElapsedStop(); // ✅ v9.00 — chrono stoppé à la fin
   acJobStep(100, label);
-  /* ✅ v10.9 — son de réussite : courte « ding » pour une extraction,
-     carillon « chime » pour une analyse complète */
-  try { if (window.ARVX_SND) ARVX_SND.play(acJob.kind === 'analyse' ? 'chime' : 'ding'); } catch (e) {}
   acJob.active = false;
   acJobWatchdogClear(); // ✅ v8.89
   acLockSet(false);     // ✅ v8.89 — tout se débloque à la fin
@@ -8503,7 +7206,6 @@ function acJobEnd(label) {
 function acJobStop() {
   acJob.active = false;
   acJob.cancelled = false;
-  acElapsedStop(); // ✅ v9.00 — chrono stoppé aussi en cas d'arrêt/erreur
   acJobWatchdogClear(); // ✅ v8.89
   acLockSet(false);     // ✅ v8.89 — l'écran se débloque quoi qu'il arrive
   // ✅ v8.41 — si l'extraction n'a pas abouti (annulation technique, erreur,
@@ -8512,8 +7214,6 @@ function acJobStop() {
     const it = acQueueGet(acJob.qid);
     if (it && it.status === 'running') {
       acQueueUpsert({ id: acJob.qid, status: 'interrompu', text: acJob.partText });
-      /* ✅ v10.9 — son doux d'interruption (pas d'alarme, juste signaler) */
-      try { if (window.ARVX_SND) ARVX_SND.play('err'); } catch (e) {}
     }
   }
   acPillUpdate();
@@ -8561,10 +7261,6 @@ function acProgressScreenHtml(initialLabel) {
     </div>
     <div class="pct-bar"><div class="pct-bar-fill" id="acBarFill" style="width:0%"></div></div>
     <div class="extract-lock-note"><i class="fas fa-lock"></i><span>Processus en cours — <b>la page se débloque automatiquement</b> dès que c'est terminé. Ne quitte pas : ton texte est en sécurité.</span></div>
-    <div style="display:flex; align-items:center; gap:6px; margin-top:8px; font-size:12px; opacity:.75;">
-      <i class="fas fa-stopwatch"></i>
-      <span id="acElapsed">0 s écoulées</span>
-    </div>
   `;
 }
 
@@ -8607,7 +7303,7 @@ function acAnalysisScreenHtml() {
     </div>
     <div class="pct-bar"><div class="pct-bar-fill" id="acBarFill" style="width:0%"></div></div>
     <div class="ac-steps" style="margin-top:14px;">${rows}</div>
-    <div class="extract-lock-note"><i class="fas fa-wand-magic-sparkles"></i><span>Analyse en cours — <b>tu peux fermer cette fenêtre et naviguer librement</b> : le travail continue, et ta section s'ouvrira <b>toute seule</b> dès qu'elle est prête (la pastille de progression te suit partout).</span></div>
+    <div class="extract-lock-note"><i class="fas fa-lock"></i><span>Analyse en cours — <b>la page se débloque automatiquement</b> quand ton résumé est prêt. Ne quitte pas : rien ne sera perdu.</span></div>
   `;
 }
 
@@ -8651,8 +7347,6 @@ function acAnalysisTick() {
   acAnalysisPaint();
 }
 function acAnalysisBegin() {
-  /* ✅ v10.10 — son doux de démarrage : l'analyse a bien commencé */
-  try { if (window.ARVX_SND) ARVX_SND.play('start'); } catch (e) {}
   acJob.startedAt = Date.now();
   if (acAnalysisTimer) clearInterval(acAnalysisTimer);
   acAnalysisTimer = setInterval(acAnalysisTick, 500);
@@ -8686,33 +7380,6 @@ function acAnalysisMarkAllDone() {
   }
   requestAnimationFrame(frame);
 }
-/* ✅ v10.10 — ANIMATION DE SUCCÈS (demande propriétaire : « le résumé a été
-   terminé avec succès → une toute petite animation comme succès que c'est
-   bon, puis l'ouverture de la section directement, avec les sons ») :
-   coche verte qui pulse + carillon doux — la section s'ouvre ensuite seule. */
-function showAcSuccess() {
-  try { if (window.ARVX_SND) ARVX_SND.play('success'); } catch (e0) {}
-  if (!document.getElementById('acSuccStyle')) {
-    const s = document.createElement('style');
-    s.id = 'acSuccStyle';
-    s.textContent = '.ac-success-burst{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;background:rgba(16,163,95,0.10);z-index:3;animation:acSuccIn .35s ease both;border-radius:16px}'
-      + '.ac-success-burst .ac-succ-ico{width:58px;height:58px;border-radius:50%;display:flex;align-items:center;justify-content:center;background:#10a35f;color:#fff;font-size:26px;animation:acSuccPulse 1s cubic-bezier(.34,1.56,.64,1) .05s both}'
-      + '.ac-success-burst .ac-succ-txt{font-weight:800;color:#0b7a4d;background:rgba(255,255,255,0.94);border-radius:999px;padding:9px 18px;text-align:center;font-size:15px;box-shadow:0 4px 14px rgba(0,0,0,0.18)}'
-      + '@keyframes acSuccIn{from{opacity:0;transform:scale(.92)}to{opacity:1;transform:scale(1)}}'
-      + '@keyframes acSuccPulse{0%{transform:scale(.35);opacity:0}60%{transform:scale(1.08);opacity:1}100%{transform:scale(1);opacity:1}}';
-    document.head.appendChild(s);
-  }
-  const body = document.getElementById('acBody');
-  if (!body) return;
-  if (getComputedStyle(body).position === 'static') body.style.position = 'relative';
-  const old = body.querySelector('.ac-success-burst'); if (old) old.remove();
-  const d = document.createElement('div');
-  d.className = 'ac-success-burst';
-  d.setAttribute('role', 'status');
-  d.innerHTML = '<span class="ac-succ-ico"><i class="fas fa-check"></i></span><span class="ac-succ-txt">Résumé terminé avec succès — ouverture…</span>';
-  body.appendChild(d);
-}
-
 function acAnalysisStop() {
   if (acAnalysisTimer) { clearInterval(acAnalysisTimer); acAnalysisTimer = null; }
 }
@@ -9195,12 +7862,9 @@ function openAddCourseModal(context) {
         for (let i = 0; i < files.length; i++) {
           if (acJob.cancelled) throw Object.assign(new Error('Annulé'), { code: 'AC_CANCELLED' });
           acJobStep(1 + Math.round(((i + 1) / files.length) * 19), `Image ${i + 1}/${files.length} — préparation…`);
-          // ✅ v10.1 — photos de cahier : 2600 px qualité 0,85 (calibrage AXIA :
-          // les modèles vision lisent le manuscrit d'autant mieux que la
-          // résolution est haute ; l'échelle de compression automatique
-          // garantit que le base64 reste sous la limite du serveur) +
-          // enhancement automatique du contraste
-          images.push(await window.ARVX_AI.compressImageFile(files[i], { maxSide: 2600, quality: 0.85, enhance: true }));
+          // ✅ v8.42 — photos de cahier : 1600 px (plus de détail pour le
+          // manuscrit) + enhancement automatique du contraste
+          images.push(await window.ARVX_AI.compressImageFile(files[i], { maxSide: 1600, quality: 0.82, enhance: true }));
         }
         // ✅ v8.41 — OCR par lots : 20 % → 90 %, le % n'avance QUAND un lot est
         // réellement terminé ; pendant un lot, le libellé montre le travail en
@@ -9273,7 +7937,7 @@ function openAddCourseModal(context) {
           // PDF scanné : pages rendues en images → OCR (kit IA, 10 pages max — v8.39)
           if (!window.ARVX_AI) throw new Error('Service indisponible.');
           acJobStep(10, 'PDF scanné — rendu des pages…');
-          const pages = await window.ARVX_AI.pdfToImages(file, { maxPages: 10, scale: 1.8, onProgress: (p, n) => { /* ✅ v10.9 — rendu plus fin des scans manuscrits */
+          const pages = await window.ARVX_AI.pdfToImages(file, { maxPages: 10, scale: 1.6, onProgress: (p, n) => {
             if (acJob.cancelled) throw Object.assign(new Error('Annulé'), { code: 'AC_CANCELLED' });
             acJobStep(10 + Math.round((p / Math.max(n, 1)) * 20), `Rendu page ${p}/${n}…`);
           } });
@@ -9575,21 +8239,9 @@ function openAddCourseModal(context) {
        résumé » + ouverture directe de la section existante. Le texte saisi
        reste dans le brouillon si l'élève choisit « Plus tard ». */
     try {
-      /* ✅ v10.12 — la vérification de doublon est bornée à 6 s : jamais de
-         bouton « chargé » qui traîne pendant une lecture lente de la file. */
-      const dup = await Promise.race([
-        findDuplicateSection(rawInput),
-        new Promise((r) => setTimeout(() => r(null), 6000))
-      ]);
+      const dup = await findDuplicateSection(rawInput);
       if (dup) {
         if (submitBtn) { submitBtn.disabled = false; submitBtn.classList.remove('loading'); }
-        /* ✅ v10.12 — FIN DU GEL : la modale se FERME d'abord, PUIS le message
-           « Cours déjà résumé » arrive, propre, au-dessus de la page. Plus
-           jamais une modale figée avec la réponse en dessous. */
-        try { stopAcDictation(); } catch (e0) {}
-        closeModal();
-        __isAddCourseModalOpen = false;
-        acPillUpdate();
         offerExistingSection(dup);
         return;
       }
@@ -9642,53 +8294,40 @@ function openAddCourseModal(context) {
       acQueueUpsert({ id: acJob.qid, status: 'analysee', text: rawInput });
     }
     acPillEnsure();
-    /* ✅ v10.12 — MODALE NON BLOQUANTE (demande du propriétaire : « le modèle
-       reste bloqué donc il ne va jamais se fermer jusqu'à la fin — rends la
-       navigation plus fluide, sans blocage »). L'analyse vit SERVEUR (fetch
-       keepalive) : l'élève peut fermer la fenêtre et naviguer librement — la
-       pastille prend le relais, et la section s'ouvre toute seule à la fin.
-       Le verrou dure reste réservé aux EXTRACTIONS (travail sur l'appareil). */
-    acLockSet(false);
+    /* ✅ v8.89 — la page est VERROUILLÉE pendant toute l'analyse : les
+       étapes vivent à l'écran, rien ne peut les couper (fiabilité, zéro
+       requête gaspillée) — tout se débloque automatiquement à la fin. */
+    acLockSet(true);
     acJobWatchdogArm(4 * 60 * 1000);
     acBody.innerHTML = acAnalysisScreenHtml();
     acAnalysisBegin();
 
     try {
       let result;
+      /* ✅ v8.82 — UNE retente AUTOMATIQUE sur panne IA passagère (503 :
+         « IA indisponible » alors qu'elle revient quelques secondes plus
+         tard). Sécurisé : ces erreurs arrivent AVANT toute écriture —
+         aucun risque de section en double, aucun crédit consommé. */
       const submitOnce = () => (isSectionCtx
         ? callApi('createSection', { subject: submitCtx.subject, chapterId: submitCtx.chapterId, rawInput }, 1, false, { keepalive: true })
         : callApi('autoAddSection', { rawInput }, 1, false, { keepalive: true }));
-      /* ✅ v10.13 — UNE relance AUTOMATIQUE (parité DRAFT : le site brouillon
-         ne retente qu'UNE fois et l'élève n'attend JAMAIS « des plombes »).
-         La robustesse vit DÉSORMAIS dans la chaîne serveur (6 fournisseurs,
-         timeouts plafonnés v10.13) : le client ne empile plus 3 × 56 s —
-         fini l'impression « ça n'aboutit jamais ». Rien n'est perdu : sur
-         le rare échec restant, le texte est gardé, relance en un tap. */
-      let submitted = false;
-      for (let attempt = 0; attempt < 2 && !submitted; attempt++) {
-        try {
-          result = await submitOnce();
-          submitted = true;
-        } catch (err1) {
-          const st = err1 && err1.status;
-          const retryable = st === 503 || st === 502 || st === 429 || (!st && err1 && err1.code !== 'NETWORK_ERROR'
-            && err1.code !== 'FREE_SECTION_LIMIT' && err1.code !== 'NOT_COURSE' && err1.code !== 'SUBJECT_UNKNOWN');
-          if (!retryable || attempt === 1) throw err1;
-          try { acJobStep(Math.max(acJob.pct || 0, 45), 'Panne passagère — relance automatique…'); } catch (e0) {}
-          try { showToast('Panne passagère — relance automatique en cours…', 'info', 4200); } catch (e0) {}
-          try { if (window.ARVX_SND) ARVX_SND.play('tick'); } catch (e0) {}
-          await new Promise((r) => setTimeout(r, 2800 + attempt * 1600));
-        }
-      }
-      if (!submitted) throw new Error('analyse échouée');
+      result = await submitOnce().catch(async (firstErr) => {
+        const st = firstErr && firstErr.status;
+        const retryable = st === 503 || st === 502 || (!st && firstErr && firstErr.code !== 'NETWORK_ERROR'
+          && firstErr.code !== 'FREE_SECTION_LIMIT' && firstErr.code !== 'NOT_COURSE' && firstErr.code !== 'SUBJECT_UNKNOWN');
+        if (!retryable) throw firstErr;
+        try { acJobStep(Math.max(acJob.pct || 0, 45), 'Panne passagère — relance automatique…'); } catch (e0) {}
+        try { showToast('Panne passagère — relance automatique en cours…', 'info', 4200); } catch (e0) {}
+        await new Promise((r) => setTimeout(r, 2800));
+        return submitOnce();
+      });
       acAnalysisMarkAllDone();
       acAnalysisStop();
       acJobStop();
-      try { showAcSuccess(); } catch (eS) {} /* ✅ v10.10 — animation succès + carillon */
       /* ✅ v8.89 — on laisse la barre TERMINER son glissement jusqu'à 100 %
          et l'élève VOIT la fin (les étapes cochées) avant le déverrouillage
          — plus de « 40 % affiché puis le résumé surgit » */
-      await new Promise((r) => setTimeout(r, 1500)); /* ✅ v10.10 — l'élève VOIT l'animation de succès et entend le carillon avant l'ouverture */
+      await new Promise((r) => setTimeout(r, 850));
       // ⚡ v8.73a — le compteur de résumés suit la consommation : en mode
       // crédits le serveur renvoie creditRemaining (1 résumé complet = analyse
       // + questionnaires + carte mentale = 1 requête).
@@ -9730,12 +8369,10 @@ function openAddCourseModal(context) {
       acAnalysisStop();
       acJobStop();
       try { if (window.ARVEXAWakeLock) window.ARVEXAWakeLock.release('analyse'); } catch (err) {}
-      acLockSet(false);
-      /* ✅ v10.12 — fluidité : si l'élève a fermé la modale et navigué, on ne
-         la REFORCE PAS à l'écran — un message calme suffit, son texte est
-         gardé (file + brouillon), il relance en un tap. */
-      const wasOpen = __isAddCourseModalOpen;
-      if (wasOpen) { closeModal(); __isAddCourseModalOpen = false; acPillUpdate(); }
+      acLockSet(false); // ✅ v8.89 — l'écran se débloque, l'élève relance
+      closeModal();
+      __isAddCourseModalOpen = false;
+      acPillUpdate();
       // ✅ v8.41 — échec de l'analyse : l'entrée repasse « Prêt » (texte intact),
       // l'élève relance en un tap depuis la file ou la modale rouverte.
       if (qid || acJob.qid) acQueueUpsert({ id: qid || acJob.qid, status: 'done', text: rawInput });
@@ -9747,14 +8384,16 @@ function openAddCourseModal(context) {
         // hors cahier) : message clair + SA saisie est retrouvée pour correction.
         window.__acResumeText = rawInput;
         showToast(e.message || 'Ce contenu ne ressemble pas à un cours', 'error', 7000);
-        if (wasOpen) openAddCourseModal(isSectionCtx ? submitCtx : undefined);
+        __isAddCourseModalOpen = false;
+        openAddCourseModal(isSectionCtx ? submitCtx : undefined);
       } else {
         // ✅ v8.40 — RIEN n'est perdu : la saisie de l'élève est retrouvée dans
         // la modale, il relance en un tap (les pannes passagères sont déjà
         // absorbées par la chaîne IA robuste côté serveur).
         window.__acResumeText = rawInput;
         showToast(e.message || 'Analyse impossible — ton texte est gardé, réessaie', 'error', 6000);
-        if (wasOpen) openAddCourseModal(isSectionCtx ? submitCtx : undefined);
+        __isAddCourseModalOpen = false;
+        openAddCourseModal(isSectionCtx ? submitCtx : undefined);
       }
     }
   }
@@ -9796,12 +8435,11 @@ function offerExistingSection(dup) {
     showToast('Tu as déjà résumé ce cours — le voici', 'info');
   };
   /* même DESIGN que la modale de déconnexion (arvexa-confirm.js) */
-  try { if (window.ARVX_SND) ARVX_SND.play('pop'); } catch (e0) {} /* ✅ v10.10 — petit son doux de doublon */
   if (window.arvexaConfirm) {
     window.arvexaConfirm({
       title: 'Cours déjà résumé',
       icon: '\ud83d\udcd6',
-      message: 'Tu as déjà résumé <strong>&laquo; ' + escapeHtml(dup.title) + ' &raquo;</strong> à l\'identique. C\'est pour ça que rien ne se relance : le résumé existe déjà et <strong>aucun crédit n\'est dépensé</strong>. On t\'y emmène directement.',
+      message: 'Tu as déjà résumé <strong>&laquo; ' + escapeHtml(dup.title) + ' &raquo;</strong> à l\'identique. On t\'y emmène directement.',
       confirmText: 'Voir le cours',
       cancelText: 'Plus tard',
       variant: 'primary',
@@ -9890,15 +8528,7 @@ function openRenameModal({ title, heading, onSave }) {
 // ══════════════════════════════════════════════════════════════
 // ÉVÉNEMENTS HEADER
 // ══════════════════════════════════════════════════════════════
-$('backBtn').addEventListener('click', () => {
-  /* ✅ v10.6 — vue interne du Résumé : on remonte la hiérarchie hash
-     (leçon → section → chapitre → matière). Vue d'accueil du Résumé :
-     SORTIR = REVENIR À L'ACCUEIL (règle v9.3) — transition douce via le
-     SPA si disponible, navigation native sinon. */
-  if (state.view !== 'notebooks') { window.history.back(); return; }
-  if (window.__ARV_SPA__ && typeof window.__ARV_SPA__.navigate === 'function') { window.__ARV_SPA__.navigate('index.html'); return; }
-  window.location.href = 'index.html';
-});
+$('backBtn').addEventListener('click', () => window.history.back());
 
 $('refreshBtn').addEventListener('click', () => {
   state.cache = { dashboard: null, chapters: {}, chapter: {} };

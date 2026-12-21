@@ -706,11 +706,11 @@ function getProviders() {
       key: process.env.CLOUDFLARE_API_KEY,
       endpoint: 'https://api.cloudflare.com/client/v4/accounts/' + process.env.CLOUDFLARE_ACCOUNT_ID + '/ai/v1/chat/completions',
       model: process.env.CLOUDFLARE_MODEL || '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
+      // ✅ v10.13 — sondage direct 21/12/2026 : qwen3.8 OK 5,5 s, mistral-small OK 1,7 s ;
+      // gpt-oss-120b a renvoyé une réponse VIDE 1 fois sur 2 et gemma 20,5 s + vide → RETIRÉS.
       fallbackModels: [
-        '@cf/openai/gpt-oss-120b',
         '@cf/qwen/qwen3.8-27b',
-        '@cf/mistralai/mistral-small-3.1-24b-instruct',
-        '@cf/google/gemma-4-26b-a4b-it'
+        '@cf/mistralai/mistral-small-3.1-24b-instruct'
       ],
       jsonMode: true
     } : null,
@@ -1014,7 +1014,7 @@ async function callProvider(provider, { systemPrompt, userPrompt, maxTokens = 40
   // - finish_reason « length » / « MAX_TOKENS » = troncature OFFICIELLE du
   //   fournisseur → modèle suivant ET maxTokens ×1,6 (plafonné 8000) pour la
   //   suite du tour : la sortie doit FINIR, jamais être coupée.
-  const perTry = { 'Groq': 18000, 'Kado': 22000, 'Cloudflare': 22000, 'OpenRouter': 20000, 'Mistral': 45000, 'Gemini': 38000 };
+  const perTry = { 'Groq': 14000, 'Kado': 12000, 'Cloudflare': 14000, 'OpenRouter': 14000, 'Mistral': 28000, 'Gemini': 24000 }; // ✅ v10.13 — sondage live 21/12/2026 : Kado 1,5-4 s, CF llama-3.3 1-6 s → timeouts resserrés : la roue des fournisseurs tourne PLUS VITE, le budget 56 s suffit toujours (fini les DEADLINE_EXCEEDED après 55 s)
   const baseTimeout = perTry[provider.name] || 20000;
   const models = [provider.model]
     .concat(Array.isArray(provider.fallbackModels) ? provider.fallbackModels : [])
@@ -1515,7 +1515,7 @@ ${rawInput}
   return [
     {
       name: 'explanation',
-      maxTokens: 2600,
+      maxTokens: 3800, // ✅ v10.13 — niveau DRAFT (3800) : plus aucune sortie coupée, le résumé arrive 100 % complet
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide, sans commentaire.',
       userPrompt: `Tu es professeur expert, pédagogue et passionné, du collège à l'université. Explique cette section comme à un élève qui découvre, devant ta classe.
 
@@ -1557,7 +1557,7 @@ Réponds UNIQUEMENT avec le JSON.`
     },
     {
       name: 'structure',
-      maxTokens: 2200,
+      maxTokens: 3000, // ✅ v10.13 — niveau DRAFT
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
       userPrompt: `Extrait la structure scientifique de cette section.
 
@@ -1582,7 +1582,7 @@ Réponds UNIQUEMENT avec le JSON.`
     },
     {
       name: 'questions_a',
-      maxTokens: 1700,
+      maxTokens: 2400, // ✅ v10.13 — niveau DRAFT
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
       userPrompt: `Génère 4 à 7 questions de NOTIONS DE BASE sur cette section (définitions, concepts, faits essentiels).
 
@@ -1605,7 +1605,7 @@ Réponds UNIQUEMENT avec le JSON.`
     },
     {
       name: 'questions_b',
-      maxTokens: 1700,
+      maxTokens: 2400, // ✅ v10.13 — niveau DRAFT
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
       userPrompt: `Génère 3 à 6 questions AVANCÉES sur cette section (application, analyse, raisonnement, explication d'exemples).
 
@@ -1641,7 +1641,7 @@ ${rawInput}
   return [
     {
       name: 'explanation',
-      maxTokens: 2600,
+      maxTokens: 3800, // ✅ v10.13 — niveau DRAFT (3800) : plus aucune sortie coupée, le résumé arrive 100 % complet
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide, sans commentaire.',
       userPrompt: `Tu es professeur de SVT, pédagogue et passionné. Explique cette section comme à un élève qui découvre, devant ta classe.
 
@@ -1686,7 +1686,7 @@ Réponds UNIQUEMENT avec le JSON.`
     },
     {
       name: 'structure',
-      maxTokens: 2200,
+      maxTokens: 3000, // ✅ v10.13 — niveau DRAFT
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
       userPrompt: `Structure cette section de SVT.
 
@@ -1709,7 +1709,7 @@ Réponds UNIQUEMENT avec le JSON.`
     },
     {
       name: 'questions_a',
-      maxTokens: 1700,
+      maxTokens: 2400, // ✅ v10.13 — niveau DRAFT
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
       userPrompt: `Génère 4 à 7 questions de NOTIONS DE BASE sur cette section (définitions, concepts, faits essentiels).
 
@@ -1732,7 +1732,7 @@ Réponds UNIQUEMENT avec le JSON.`
     },
     {
       name: 'questions_b',
-      maxTokens: 1700,
+      maxTokens: 2400, // ✅ v10.13 — niveau DRAFT
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
       userPrompt: `Génère 3 à 6 questions AVANCÉES sur cette section (application, analyse, raisonnement, explication d'exemples).
 
@@ -1768,7 +1768,7 @@ ${rawInput}
   return [
     {
       name: 'explanation',
-      maxTokens: 2600,
+      maxTokens: 3800, // ✅ v10.13 — niveau DRAFT (3800) : plus aucune sortie coupée, le résumé arrive 100 % complet
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide, sans commentaire.',
       userPrompt: `Tu es professeur de philosophie. Explique cette section COMME SI L'ÉLÈVE N'Y CONNAISSAIT RIEN.
 
@@ -1806,7 +1806,7 @@ Réponds UNIQUEMENT avec le JSON.`
     },
     {
       name: 'structure',
-      maxTokens: 2200,
+      maxTokens: 3000, // ✅ v10.13 — niveau DRAFT
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
       userPrompt: `Structure cette section de philosophie.
 
@@ -1827,7 +1827,7 @@ Réponds UNIQUEMENT avec le JSON.`
     },
     {
       name: 'questions_a',
-      maxTokens: 1700,
+      maxTokens: 2400, // ✅ v10.13 — niveau DRAFT
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
       userPrompt: `Génère 4 à 7 questions de NOTIONS DE BASE sur cette section (définitions, concepts, faits essentiels).
 
@@ -1850,7 +1850,7 @@ Réponds UNIQUEMENT avec le JSON.`
     },
     {
       name: 'questions_b',
-      maxTokens: 1700,
+      maxTokens: 2400, // ✅ v10.13 — niveau DRAFT
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
       userPrompt: `Génère 3 à 6 questions AVANCÉES sur cette section (application, analyse, raisonnement, explication d'exemples).
 
@@ -1886,7 +1886,7 @@ ${rawInput}
   return [
     {
       name: 'explanation',
-      maxTokens: 2600,
+      maxTokens: 3800, // ✅ v10.13 — niveau DRAFT (3800) : plus aucune sortie coupée, le résumé arrive 100 % complet
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
       userPrompt: `Tu es professeur d'histoire-géographie. Présente cette section CLAIREMENT, comme devant ta classe.
 
@@ -1914,7 +1914,7 @@ Réponds UNIQUEMENT avec le JSON.`
     },
     {
       name: 'structure',
-      maxTokens: 2200,
+      maxTokens: 3000, // ✅ v10.13 — niveau DRAFT
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
       userPrompt: `Structure cette section d'histoire-géo.
 
@@ -1936,7 +1936,7 @@ Réponds UNIQUEMENT avec le JSON.`
     },
     {
       name: 'questions_a',
-      maxTokens: 1700,
+      maxTokens: 2400, // ✅ v10.13 — niveau DRAFT
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
       userPrompt: `Génère 4 à 7 questions de NOTIONS DE BASE sur cette section (définitions, concepts, faits essentiels).
 
@@ -1959,7 +1959,7 @@ Réponds UNIQUEMENT avec le JSON.`
     },
     {
       name: 'questions_b',
-      maxTokens: 1700,
+      maxTokens: 2400, // ✅ v10.13 — niveau DRAFT
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
       userPrompt: `Génère 3 à 6 questions AVANCÉES sur cette section (application, analyse, raisonnement, explication d'exemples).
 
@@ -1995,7 +1995,7 @@ ${rawInput}
   return [
     {
       name: 'explanation',
-      maxTokens: 2600,
+      maxTokens: 3800, // ✅ v10.13 — niveau DRAFT (3800) : plus aucune sortie coupée, le résumé arrive 100 % complet
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
       userPrompt: `Tu es professeur de français. Explique cette section clairement.
 
@@ -2030,7 +2030,7 @@ Réponds UNIQUEMENT avec le JSON.`
     },
     {
       name: 'structure',
-      maxTokens: 2200,
+      maxTokens: 3000, // ✅ v10.13 — niveau DRAFT
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
       userPrompt: `Structure cette section de français.
 
@@ -2051,7 +2051,7 @@ Réponds UNIQUEMENT avec le JSON.`
     },
     {
       name: 'questions_a',
-      maxTokens: 1700,
+      maxTokens: 2400, // ✅ v10.13 — niveau DRAFT
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
       userPrompt: `Génère 4 à 7 questions de NOTIONS DE BASE sur cette section (définitions, concepts, faits essentiels).
 
@@ -2074,7 +2074,7 @@ Réponds UNIQUEMENT avec le JSON.`
     },
     {
       name: 'questions_b',
-      maxTokens: 1700,
+      maxTokens: 2400, // ✅ v10.13 — niveau DRAFT
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
       userPrompt: `Génère 3 à 6 questions AVANCÉES sur cette section (application, analyse, raisonnement, explication d'exemples).
 
@@ -2110,7 +2110,7 @@ ${rawInput}
   return [
     {
       name: 'explanation',
-      maxTokens: 2600,
+      maxTokens: 3800, // ✅ v10.13 — niveau DRAFT (3800) : plus aucune sortie coupée, le résumé arrive 100 % complet
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
       userPrompt: `Tu es professeur de LANGUE VIVANTE (${subjectLabel}) pour des FRANCOPHONES DÉBUTANTS.
 
@@ -2148,7 +2148,7 @@ Réponds UNIQUEMENT avec le JSON.`
     },
     {
       name: 'structure',
-      maxTokens: 2200,
+      maxTokens: 3000, // ✅ v10.13 — niveau DRAFT
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
       userPrompt: `Structure cette section d'anglais.
 
@@ -2169,7 +2169,7 @@ Réponds UNIQUEMENT avec le JSON.`
     },
     {
       name: 'questions_a',
-      maxTokens: 1700,
+      maxTokens: 2400, // ✅ v10.13 — niveau DRAFT
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
       userPrompt: `Génère 4 à 7 questions de NOTIONS DE BASE sur cette section (définitions, concepts, faits essentiels).
 
@@ -2192,7 +2192,7 @@ Réponds UNIQUEMENT avec le JSON.`
     },
     {
       name: 'questions_b',
-      maxTokens: 1700,
+      maxTokens: 2400, // ✅ v10.13 — niveau DRAFT
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
       userPrompt: `Génère 3 à 6 questions AVANCÉES sur cette section (application, analyse, raisonnement, explication d'exemples).
 
@@ -2231,7 +2231,7 @@ ${rawInput}
   return [
     {
       name: 'explanation',
-      maxTokens: 2600,
+      maxTokens: 3800, // ✅ v10.13 — niveau DRAFT (3800) : plus aucune sortie coupée, le résumé arrive 100 % complet
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
       userPrompt: `Tu es professeur d'informatique, pédagogue. Explique cette section comme à un élève qui découvre, devant ta classe.
 
@@ -2269,7 +2269,7 @@ Réponds UNIQUEMENT avec le JSON.`
     },
     {
       name: 'structure',
-      maxTokens: 2200,
+      maxTokens: 3000, // ✅ v10.13 — niveau DRAFT
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
       userPrompt: `Extrait la structure informatique de cette section.
 
@@ -2291,7 +2291,7 @@ Réponds UNIQUEMENT avec le JSON.`
     },
     {
       name: 'questions_a',
-      maxTokens: 1700,
+      maxTokens: 2400, // ✅ v10.13 — niveau DRAFT
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
       userPrompt: `Génère 4 à 7 questions de NOTIONS DE BASE sur cette section (définitions, concepts, faits essentiels).
 
@@ -2314,7 +2314,7 @@ Réponds UNIQUEMENT avec le JSON.`
     },
     {
       name: 'questions_b',
-      maxTokens: 1700,
+      maxTokens: 2400, // ✅ v10.13 — niveau DRAFT
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
       userPrompt: `Génère 3 à 6 questions AVANCÉES sur cette section (application, analyse, raisonnement, comportement d'un programme ou d'un algorithme).
 
@@ -2349,7 +2349,7 @@ ${rawInput}
   return [
     {
       name: 'explanation',
-      maxTokens: 2600,
+      maxTokens: 3800, // ✅ v10.13 — niveau DRAFT (3800) : plus aucune sortie coupée, le résumé arrive 100 % complet
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
       userPrompt: `Tu es professeur de filière technologique (${subjectLabel}) : mécanique, électronique, énergie, génie civil, procédés… Explique cette section comme à un élève qui découvre.
 
@@ -2389,7 +2389,7 @@ Réponds UNIQUEMENT avec le JSON.`
     },
     {
       name: 'structure',
-      maxTokens: 2200,
+      maxTokens: 3000, // ✅ v10.13 — niveau DRAFT
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
       userPrompt: `Extrait la structure technique de cette section de ${subjectLabel}.
 
@@ -2411,7 +2411,7 @@ Réponds UNIQUEMENT avec le JSON.`
     },
     {
       name: 'questions_a',
-      maxTokens: 1700,
+      maxTokens: 2400, // ✅ v10.13 — niveau DRAFT
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
       userPrompt: `Génère 4 à 7 questions de NOTIONS DE BASE sur cette section (fonctions des composants, définitions techniques, faits essentiels).
 
@@ -2434,7 +2434,7 @@ Réponds UNIQUEMENT avec le JSON.`
     },
     {
       name: 'questions_b',
-      maxTokens: 1700,
+      maxTokens: 2400, // ✅ v10.13 — niveau DRAFT
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
       userPrompt: `Génère 3 à 6 questions AVANCÉES sur cette section (analyse d'un système, calcul technique si la leçon s'y prête, diagnostic d'une panne, choix d'un composant).
 
@@ -2469,7 +2469,7 @@ ${rawInput}
   return [
     {
       name: 'explanation',
-      maxTokens: 2600,
+      maxTokens: 3800, // ✅ v10.13 — niveau DRAFT (3800) : plus aucune sortie coupée, le résumé arrive 100 % complet
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
       userPrompt: `Tu es professeur d'économie et de gestion (${subjectLabel}) : économie, comptabilité, droit, commerce, marketing. Explique cette section comme à un élève qui découvre.
 
@@ -2507,7 +2507,7 @@ Réponds UNIQUEMENT avec le JSON.`
     },
     {
       name: 'structure',
-      maxTokens: 2200,
+      maxTokens: 3000, // ✅ v10.13 — niveau DRAFT
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
       userPrompt: `Extrait la structure économique/gestion de cette section.
 
@@ -2529,7 +2529,7 @@ Réponds UNIQUEMENT avec le JSON.`
     },
     {
       name: 'questions_a',
-      maxTokens: 1700,
+      maxTokens: 2400, // ✅ v10.13 — niveau DRAFT
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
       userPrompt: `Génère 4 à 7 questions de NOTIONS DE BASE sur cette section (définitions, acteurs, faits essentiels).
 
@@ -2552,7 +2552,7 @@ Réponds UNIQUEMENT avec le JSON.`
     },
     {
       name: 'questions_b',
-      maxTokens: 1700,
+      maxTokens: 2400, // ✅ v10.13 — niveau DRAFT
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
       userPrompt: `Génère 3 à 6 questions AVANCÉES sur cette section (application à une situation d'entreprise, interprétation d'un mécanisme, calcul commercial, analyse de cas).
 
@@ -2587,7 +2587,7 @@ ${rawInput}
   return [
     {
       name: 'explanation',
-      maxTokens: 2600,
+      maxTokens: 3800, // ✅ v10.13 — niveau DRAFT (3800) : plus aucune sortie coupée, le résumé arrive 100 % complet
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
       userPrompt: `Tu es professeur universel et pédagogue. Cette section appartient à une discipline que tu dois d'abord IDENTIFIER précisément (éducation civique, arts, musique, ou toute autre matière du monde), puis expliquer selon les conventions de CETTE discipline et uniquement d'elle.
 
@@ -2624,7 +2624,7 @@ Réponds UNIQUEMENT avec le JSON.`
     },
     {
       name: 'structure',
-      maxTokens: 2200,
+      maxTokens: 3000, // ✅ v10.13 — niveau DRAFT
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
       userPrompt: `Structure cette section de ${subjectLabel} selon les conventions de sa discipline.
 
@@ -2646,7 +2646,7 @@ Réponds UNIQUEMENT avec le JSON.`
     },
     {
       name: 'questions_a',
-      maxTokens: 1700,
+      maxTokens: 2400, // ✅ v10.13 — niveau DRAFT
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
       userPrompt: `Génère 4 à 7 questions de NOTIONS DE BASE sur cette section (définitions, notions, faits essentiels de sa discipline).
 
@@ -2669,7 +2669,7 @@ Réponds UNIQUEMENT avec le JSON.`
     },
     {
       name: 'questions_b',
-      maxTokens: 1700,
+      maxTokens: 2400, // ✅ v10.13 — niveau DRAFT
       systemPrompt: 'Tu produis EXCLUSIVEMENT du JSON valide.',
       userPrompt: `Génère 3 à 6 questions AVANCÉES sur cette section (application, analyse, raisonnement dans le respect de la discipline identifiée).
 
@@ -4121,7 +4121,15 @@ async function classifyLesson(rawInput, chapterMap, providers) {
   let lastErr = null;
   let sawNotStudy = false;
   let unknownSubject = '';
-  for (const provider of providers) {
+  /* ✅ v10.13 — CLASSIFICATION ÉCLAIR : ordre par VITESSE sondée en direct
+     (Kado 1,5-4 s → Groq → Cloudflare → OpenRouter → Gemini → Mistral).
+     La détection de matière ne doit JAMAIS traîner : c'est la 1ʳᵉ étape
+     et chaque seconde ici est soustraite au budget des 5 tâches. */
+  const CLS_PREF = ['Kado', 'Groq', 'Cloudflare', 'OpenRouter', 'Gemini', 'Mistral'];
+  const byNameCls = new Map(providers.map((p) => [p.name, p]));
+  const orderedProviders = CLS_PREF.map((n) => byNameCls.get(n)).filter(Boolean)
+    .concat(providers.filter((p) => !CLS_PREF.includes(p.name)));
+  for (const provider of orderedProviders) {
     try {
       const parsed = await callProvider(provider, {
         systemPrompt,

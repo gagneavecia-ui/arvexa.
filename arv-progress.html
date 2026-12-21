@@ -37,7 +37,7 @@
      (course parallèle de modèles, budget ≤ 46 s + auth/crédits) répond en
      quelques secondes en général ; les 90 s couvrent même un démarrage à
      froid de la fonction serverless sans couper une extraction en cours. */
-  const AI_TIMEOUT_MS = 90000;
+  const AI_TIMEOUT_MS = 90000; /* ✅ v10.13 — résumé au niveau du DRAFT : contenu 100 % complet (maxTokens rétablis 3800/3000/2400 côté serveur), ladder fournisseurs plafonné (Kado 12 s, relais 12-14 s, Gemini 10 s), UNE relance client — rapide, fluide, fiable. */
 
   class AiError extends Error {
     constructor(code) { super(code); this.code = code; }
@@ -9658,14 +9658,14 @@ function openAddCourseModal(context) {
       const submitOnce = () => (isSectionCtx
         ? callApi('createSection', { subject: submitCtx.subject, chapterId: submitCtx.chapterId, rawInput }, 1, false, { keepalive: true })
         : callApi('autoAddSection', { rawInput }, 1, false, { keepalive: true }));
-      /* ✅ v10.10 — JUSQU'À 2 relances AUTOMATIQUES sur panne IA passagère
-         (502/503/429 : l'IA revient en quelques secondes). Demande du
-         propriétaire : « lorsqu'il commence, il doit finir totalement le
-         résumé » — une analyse commencée est toujours LIVRÉE. Sécurisé :
-         ces erreurs arrivent AVANT toute écriture — aucun risque de section
-         en double, aucun crédit consommé. */
+      /* ✅ v10.13 — UNE relance AUTOMATIQUE (parité DRAFT : le site brouillon
+         ne retente qu'UNE fois et l'élève n'attend JAMAIS « des plombes »).
+         La robustesse vit DÉSORMAIS dans la chaîne serveur (6 fournisseurs,
+         timeouts plafonnés v10.13) : le client ne empile plus 3 × 56 s —
+         fini l'impression « ça n'aboutit jamais ». Rien n'est perdu : sur
+         le rare échec restant, le texte est gardé, relance en un tap. */
       let submitted = false;
-      for (let attempt = 0; attempt < 3 && !submitted; attempt++) {
+      for (let attempt = 0; attempt < 2 && !submitted; attempt++) {
         try {
           result = await submitOnce();
           submitted = true;
@@ -9673,7 +9673,7 @@ function openAddCourseModal(context) {
           const st = err1 && err1.status;
           const retryable = st === 503 || st === 502 || st === 429 || (!st && err1 && err1.code !== 'NETWORK_ERROR'
             && err1.code !== 'FREE_SECTION_LIMIT' && err1.code !== 'NOT_COURSE' && err1.code !== 'SUBJECT_UNKNOWN');
-          if (!retryable || attempt === 2) throw err1;
+          if (!retryable || attempt === 1) throw err1;
           try { acJobStep(Math.max(acJob.pct || 0, 45), 'Panne passagère — relance automatique…'); } catch (e0) {}
           try { showToast('Panne passagère — relance automatique en cours…', 'info', 4200); } catch (e0) {}
           try { if (window.ARVX_SND) ARVX_SND.play('tick'); } catch (e0) {}

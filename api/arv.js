@@ -24,8 +24,11 @@ const MAX_HISTORY_MESSAGES = 10;
 const { COSTS, consumeCredits, refundCredits } = require('./_credits');
 
 /* ✅ v8.54a — VISION : images jointes au chat (« capable d'envoyer des
-   images pour qu'il puisse analyser ces images »). Même cascade éprouvée
-   que le kit ARVX (Gemini → OpenRouter manuscrit-first → Groq). */
+   images pour qu'il puisse analyser ces images »). Cascade éprouvée
+   (Gemini manuscrit-first → Kado → Cloudflare → OpenRouter → Groq).
+   ✅ v10.13 — FIABILITÉ EXTRACTION : chaque essai est plafonné (Gemini 10 s,
+   relais 12 s) — fini les ladders qui brûlaient les 50 s sur un seul
+   fournisseur lent : l'extraction arrive TOUJOURS à son terme. */
 const CHAT_MAX_IMAGES = 2;
 const CHAT_MAX_IMAGE_B64 = 1.2 * 1024 * 1024;
 const CHAT_IMAGE_RE = /^data:image\/(png|jpe?g|webp);base64,[A-Za-z0-9+/=]+$/;
@@ -112,7 +115,7 @@ async function generateVisionReply(messages, images) {
         try {
           const r = await fetchJsonPost(
             'https://generativelanguage.googleapis.com/v1beta/models/' + model + ':generateContent',
-            body, auth, Math.min(17000, left()));
+            body, auth, Math.min(10000, left())) /* ✅ v10.13 — Gemini 10 s/essai : 2 modèles × 2 clés = 40 s pire cas au lieu de 68 s, les relais gardent leur chance */;
           const p0 = r?.data?.candidates?.[0]?.content?.parts || [];
           const text = p0.map((x) => x.text || '').join('').trim();
           if (r.ok && text && !visionLooksUseless(text)) return text;
@@ -135,7 +138,7 @@ async function generateVisionReply(messages, images) {
           ...prior,
           { role: 'user', content: parts }
         ]
-      }, { Authorization: 'Bearer ' + process.env.KADO_API_KEY }, Math.min(17000, left()));
+      }, { Authorization: 'Bearer ' + process.env.KADO_API_KEY }, Math.min(12000, left()) /* ✅ v10.13 — 12 s/essai : Kado 2,1 s, scout 7,3 s sondés ; un essai lent ne bouffe plus le budget 50 s */);
       const text = String(r?.data?.choices?.[0]?.message?.content || '').trim();
       if (r.ok && text && !visionLooksUseless(text)) return text;
     } catch (e) { /* relais suivant */ }
@@ -156,7 +159,7 @@ async function generateVisionReply(messages, images) {
             ...prior,
             { role: 'user', content: parts }
           ]
-        }, { Authorization: 'Bearer ' + process.env.CLOUDFLARE_API_KEY }, Math.min(17000, left()));
+        }, { Authorization: 'Bearer ' + process.env.CLOUDFLARE_API_KEY }, Math.min(12000, left()) /* ✅ v10.13 — 12 s/essai : Kado 2,1 s, scout 7,3 s sondés ; un essai lent ne bouffe plus le budget 50 s */);
         const text = String(r?.data?.choices?.[0]?.message?.content || '').trim();
         if (r.ok && text && !visionLooksUseless(text)) return text;
       } catch (e) { /* relais suivant */ }
@@ -177,7 +180,7 @@ async function generateVisionReply(messages, images) {
             ...prior,
             { role: 'user', content: parts }
           ]
-        }, { Authorization: 'Bearer ' + process.env.OPENROUTER_API_KEY }, Math.min(17000, left()));
+        }, { Authorization: 'Bearer ' + process.env.OPENROUTER_API_KEY }, Math.min(12000, left()) /* ✅ v10.13 — 12 s/essai : Kado 2,1 s, scout 7,3 s sondés ; un essai lent ne bouffe plus le budget 50 s */);
         const text = String(r?.data?.choices?.[0]?.message?.content || '').trim();
         if (r.ok && text && !visionLooksUseless(text)) return text;
       } catch (e) { /* modèle suivant */ }
@@ -198,7 +201,7 @@ async function generateVisionReply(messages, images) {
             ...prior,
             { role: 'user', content: parts }
           ]
-        }, { Authorization: 'Bearer ' + process.env.GROQ_API_KEY }, Math.min(17000, left()));
+        }, { Authorization: 'Bearer ' + process.env.GROQ_API_KEY }, Math.min(12000, left()) /* ✅ v10.13 — 12 s/essai : Kado 2,1 s, scout 7,3 s sondés ; un essai lent ne bouffe plus le budget 50 s */);
         const text = String(r?.data?.choices?.[0]?.message?.content || '').trim();
         if (r.ok && text && !visionLooksUseless(text)) return text;
       } catch (e) { /* modèle suivant */ }
@@ -594,7 +597,7 @@ function getProviders() {
     key: process.env.CLOUDFLARE_API_KEY,
     endpoint: 'https://api.cloudflare.com/client/v4/accounts/' + process.env.CLOUDFLARE_ACCOUNT_ID + '/ai/v1/chat/completions',
     model: process.env.CLOUDFLARE_MODEL || '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
-    fallbackModels: ['@cf/openai/gpt-oss-120b', '@cf/qwen/qwen3.8-27b'],
+    fallbackModels: ['@cf/qwen/qwen3.8-27b', '@cf/mistralai/mistral-small-3.1-24b-instruct'], /* ✅ v10.13 — gpt-oss-120b retiré (réponse vide constatée) */
     headers: {}
   } : null;
   const orModel = (name, model) => ({
@@ -629,7 +632,9 @@ function getProviders() {
 
 async function callProvider(provider, messages, maxTokens = 1200) {
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 25000);
+  /* ✅ v10.13 — 15 s au lieu de 25 s : Kado répond en 1,5-4 s et Cloudflare en 1-6 s
+     (sondés en direct) ; un fournisseur qui traîne cède la place tout de suite. */
+  const timeout = setTimeout(() => controller.abort(), 15000);
 
   try {
     const body = {

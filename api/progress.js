@@ -2843,7 +2843,11 @@ async function reserveSectionQuota(uid) {
       if (creditResult.allowed) {
         return {
           allowed: true, premium: false, used: freeQuota.used, limit: FREE_SECTION_LIMIT,
-          reserved: false, creditMode: true, creditRemaining: creditResult.remaining
+          reserved: false, creditMode: true, creditRemaining: creditResult.remaining,
+          /* ✅ v10.18 — reçu de consommation résumés : le remboursement
+             (releaseSectionEntitlements) restitue chaque unité dans SA
+             poche d'origine (réserve « resume » ou réserve globale). */
+          creditReceipt: creditResult.receipt || null
         };
       }
     } catch (creditError) {
@@ -2866,7 +2870,10 @@ async function releaseSectionEntitlements(uid, quota) {
   try {
     if (quota && quota.creditMode) {
       const { refundCredits, COSTS } = require('./_credits');
-      await refundCredits(getAdminServices().db, uid, COSTS.resume, 'resume');
+      /* ✅ v10.18 — remboursement guidé par le reçu (provenance exacte,
+         idempotent) : chaque unité retourne dans la poche réellement
+         débitée, jamais dans l'autre. */
+      await refundCredits(getAdminServices().db, uid, COSTS.resume, 'resume', { receipt: quota.creditReceipt || null });
     }
   } catch (err) {
     console.warn('[PROGRESS] refund crédit résumés failed:', err.message);

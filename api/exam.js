@@ -3649,6 +3649,11 @@ async function examHandler(request, response) {
           if (creditResult.allowed) {
             creditUsed = true;
             creditRemaining = creditResult.remaining;
+            /* ✅ v10.18 — reçu de consommation épreuve : les deux sites de
+               remboursement (succès tardif après le 503 / échec de génération)
+               restituent chaque unité dans SA poche d'origine (poche « exam »
+               ou réserve globale héritée), idempotents. */
+            reservation.creditReceipt = creditResult.receipt || null;
           }
         } catch (creditError) {
           console.error('[EXAM] credits error:', creditError.message);
@@ -3722,7 +3727,9 @@ async function examHandler(request, response) {
       // normalement et le crédit reste débité — l'épreuve est bien livrée.)
       if (reservation.creditMode && responseAlreadySent(response)) {
         try {
-          await refundCredits(getAdminServices().db, verifiedUser.uid, COSTS.exam, 'exam');
+          /* ✅ v10.18 — remboursement guidé par le reçu (provenance exacte,
+             idempotent). */
+          await refundCredits(getAdminServices().db, verifiedUser.uid, COSTS.exam, 'exam', { receipt: reservation.creditReceipt || null });
           reservation.creditMode = false;
           console.log('[EXAM] crédit « épreuve » remboursé — épreuve générée trop tard (503 déjà parti)');
         } catch (e) {
@@ -3751,7 +3758,9 @@ async function examHandler(request, response) {
       const refundExamCredit = async () => {
         if (!reservation?.creditMode) return;
         try {
-          await refundCredits(getAdminServices().db, verifiedUser.uid, COSTS.exam, 'exam');
+          /* ✅ v10.18 — remboursement guidé par le reçu (provenance exacte,
+             idempotent) : double protection avec le drapeau creditMode. */
+          await refundCredits(getAdminServices().db, verifiedUser.uid, COSTS.exam, 'exam', { receipt: reservation.creditReceipt || null });
           reservation.creditMode = false;
           console.log('[EXAM] crédit « épreuve » remboursé après échec de génération');
         } catch (e) {

@@ -997,6 +997,9 @@ module.exports = async function handler(request, response) {
     // ⚡ v1.1 — ici on a besoin de l'IA (cache absent) : Premium OU 5 crédits
     let creditMode = false;
     let creditRemaining = 0;
+    // ✅ v10.18 — reçu de consommation : le remboursement éventuel restitue
+    // chaque unité dans SA poche d'origine (ici réserve globale héritée).
+    let creditReceipt = null;
     if (!isPremium) {
       try {
         const creditResult = await consumeCredits(db, uid, COSTS.planner);
@@ -1011,6 +1014,7 @@ module.exports = async function handler(request, response) {
         }
         creditMode = true;
         creditRemaining = creditResult.remaining;
+        creditReceipt = creditResult.receipt || null;
       } catch (creditError) {
         console.error('[AI-PLANNER] credits error:', creditError.message);
         return jsonError(response, 503, 'Vérification des crédits temporairement indisponible.');
@@ -1032,7 +1036,10 @@ module.exports = async function handler(request, response) {
       plan = buildLocalPlan(aggregated);
       // ⚡ v1.1 — l'IA n'a pas tourné (plan local gratuit) : remboursement des crédits
       if (creditMode) {
-        try { await refundCredits(db, uid, COSTS.planner); } catch (_) {}
+        /* ✅ v10.18 — remboursement guidé par le reçu (provenance exacte,
+           idempotent) : les 5 crédits retournent dans la réserve globale
+           héritée, seule poche débitée. */
+        try { await refundCredits(db, uid, COSTS.planner, null, { receipt: creditReceipt }); } catch (_) {}
         creditMode = false;
         creditRemaining = 0;
       }

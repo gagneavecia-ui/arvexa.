@@ -318,6 +318,16 @@
               if (serverJob && serverJob.updatedAt && serverJob.updatedAt.toMillis) {
                 serverJob.updatedAt = serverJob.updatedAt.toMillis();
               }
+              /* ✅ v10.20 — le doc users/{uid} lu EN DIRECT re-seed le solde de
+                 crédits (ARVEXA_CREDITS.seed) : les pastilles suivent le débit
+                 serveur sur toutes les pages SANS recharger (ex : résumé par
+                 photo, épreuve async, remboursement). Le serveur reste la
+                 seule autorité : on ne fait que propager sa vérité. */
+              try {
+                if (d && window.ARVEXA_CREDITS && window.ARVEXA_CREDITS.seed) {
+                  window.ARVEXA_CREDITS.seed(d);
+                }
+              } catch (e0) {}
               paint();
             }, function () { /* permissions/ offline : silencieux */ });
           } catch (e) {}

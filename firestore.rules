@@ -258,7 +258,12 @@ service cloud.firestore {
       // et à l'admin (console). Suppression : jamais via le client.
       match /progression/{docId} {
         allow read: if isOwner(userId) || isAdmin();
-        allow create, update: if isOwner(userId)
+        // ✅ v10.4 — docId != 'streak' : les règles Firestore s'additionnent
+        // (OU logique entre matches) — sans cette exclusion, la règle
+        // parente autorisait TOUTE écriture dans progression/streak et
+        // contournait toutes les gardes anti-triche du match /streak.
+        allow create, update: if docId != 'streak'
+          && isOwner(userId)
           && (!('readParts' in request.resource.data)
               || (request.resource.data.readParts is list
                   && request.resource.data.readParts.size() <= 8000))
@@ -271,14 +276,38 @@ service cloud.firestore {
           && (!('stats' in request.resource.data)
               || request.resource.data.stats is map);
         allow delete: if false;
+      }
 
-        // ── Série 🔥 cloud (v6 — P2) : doc unique « streak » —
-        // multi-appareils ; champs EXACTS et bornés (un compte tricheur ne
-        // peut pas écrire count = 999 999 ; le serveur re-vérifie de toute
-        // façon l'activité réelle avant l'essai Premium).
-        match /streak {
+      // ✅ v10.4 — match /progression/streak en FRÈRE du wildcard (jamais
+      // évalué comme octroi d'accès quand il était imbriqué dedans).
+      match /progression/streak {
           allow read: if isOwner(userId) || isAdmin();
-          allow create, update: if isOwner(userId)
+          // ✅ v10.3 — ANTI-TRICHE renforcée (audit 12/2026) :
+          //  - CRÉATION : une nouvelle série démarre à 0 ou 1 jour maximum ;
+          //  - UPDATE : la date `last` ne peut jamais reculer ;
+          //  - même jour (`last` identique) → count figé (plus de poussée
+          //    multiple de valeurs gonflées le même jour) ;
+          //  - nouveau jour → croissance plafonnée à +7 par écriture (absorbe
+          //    le rattrapage hors-ligne d'un élève, bloque les sauts arbitraires) ;
+          //  - freeze : réserve de congé bornée 0/1, libre (le plafond +7/jour
+          //    borne déjà la triche — v10.4 : l'ancienne clause qui bloquait
+          //    toute croissance quand freeze==1 empêchait la croissance
+          //    NORMALE du compteur, la réserve étant à 1 par défaut) ;
+          //  - best ne peut jamais descendre.
+          allow create: if isOwner(userId)
+            && request.resource.data.keys().hasOnly(['count', 'best', 'freeze', 'last'])
+            && request.resource.data.count is int
+            && request.resource.data.count >= 0
+            && request.resource.data.count <= 1
+            && request.resource.data.best is int
+            && request.resource.data.best >= 0
+            && request.resource.data.best <= 730
+            && request.resource.data.freeze is int
+            && request.resource.data.freeze >= 0
+            && request.resource.data.freeze <= 1
+            && request.resource.data.last is string
+            && request.resource.data.last.matches('^\\d{4}-\\d{2}-\\d{2}$');
+          allow update: if isOwner(userId)
             && request.resource.data.keys().hasOnly(['count', 'best', 'freeze', 'last'])
             && request.resource.data.count is int
             && request.resource.data.count >= 0
@@ -290,9 +319,14 @@ service cloud.firestore {
             && request.resource.data.freeze >= 0
             && request.resource.data.freeze <= 1
             && request.resource.data.last is string
-            && request.resource.data.last.matches('^\\d{4}-\\d{2}-\\d{2}$');
+            && request.resource.data.last.matches('^\\d{4}-\\d{2}-\\d{2}$')
+            // ── gardes anti-triche ──────────────────────────────────
+            && request.resource.data.last >= resource.data.last
+            && (request.resource.data.last == resource.data.last
+                ? request.resource.data.count == resource.data.count
+                : request.resource.data.count <= resource.data.count + 7)
+            && request.resource.data.best >= resource.data.best;
           allow delete: if false;
-        }
       }
 
       // ─── favorites ──────────────────────────────────────────────

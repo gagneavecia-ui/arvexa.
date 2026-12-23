@@ -742,7 +742,9 @@ function getProviders() {
       key: process.env.GEMINI_API_KEY,
       endpoint: `https://generativelanguage.googleapis.com/v1beta/models/${process.env.GEMINI_MODEL || 'gemini-3.8-flash'}:generateContent`,
       // ✅ v8.9 — si le modèle de l'env n'existe pas → modèles stables connus
-      fallbackModels: ['gemini-flash-latest', 'gemini-2.0-flash'],
+      // ✅ v10.20 — gemini-flash-latest / 2.0-flash répondaient 404 (sonde du
+      // 17/12/2026, cf. kit _shared) → repli sur le flash-lite éprouvé en prod.
+      fallbackModels: ['gemini-flash-lite-latest'],
       gemini: true
     }
   ].filter(Boolean).filter((p) => Boolean(p.key)); /* ✅ v10.14 — filter(Boolean) : Kado/Claudfare absents si env vide (ternaire null) */
@@ -4240,6 +4242,26 @@ async function autoAddSection(uid, body) {
   const result = await finalizeSection(uid, {
     subject, chapterId, chapterRef, trimmed, quota
   });
+
+  /* ✅ v10.20 — ÉQUITÉ TARIFAIRE (audit) : le pipeline Photo/PDF appelle déjà
+     le kit OCR (/api/arv?kit=1) qui débite 1 requête de la réserve « résumé ».
+     La règle produit (« 1 requête = extraction + cours résumé + questionnaires
+     + carte mentale ») impose UNE SEULE facturation par pipeline : quand la
+     demande provient du pipeline photo/PDF (pipelineOcrBilled=1, posé par
+     arv-progress.html uniquement après un OCR déjà débité), la création de la
+     section ne re-débite pas — le 1ᵉʳ débit (OCR) est la requête payée.
+     Sûr contre l'abus : forger le drapeau ne descend jamais sous 1 requête
+     par pipeline réussi (l'OCR seul reste payant), et le remboursement n'a
+     lieu que si CETTE création a réellement consommé un crédit (creditMode). */
+  if (Number(body.pipelineOcrBilled) === 1 && quota && quota.creditMode && !quota.premium) {
+    try {
+      const { refundCredits, COSTS } = require('./_credits');
+      await refundCredits(getAdminServices().db, uid, COSTS.resume, 'resume');
+      console.log('[PROGRESS] pipeline OCR déjà débité — création de section compensée (1 crédit remboursé)');
+    } catch (refundError) {
+      console.warn('[PROGRESS] compensation OCR non remboursée :', refundError.message);
+    }
+  }
 
   // La section peut porter un meilleur titre que la proposition (l'analyse IA
   // choisit le sien) — on renvoie tout pour que l'élève garde ses repères.

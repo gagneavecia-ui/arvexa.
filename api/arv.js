@@ -29,19 +29,23 @@ const { COSTS, consumeCredits, refundCredits } = require('./_credits');
 const CHAT_MAX_IMAGES = 2;
 const CHAT_MAX_IMAGE_B64 = 1.2 * 1024 * 1024;
 const CHAT_IMAGE_RE = /^data:image\/(png|jpe?g|webp);base64,[A-Za-z0-9+/=]+$/;
+/* ✅ v10.20 — CASCADE VISION RECALIBRÉE (aligne arv.js sur la v10.19 du kit
+   _shared/arvx-ai-handler.js, sondage réel du 17/12/2026) : les anciens noms
+   qwen2.5-vl-72b:free, gemma-3-27b-it:free, llama-4-scout/maverick (Groq),
+   mistral-small-3.1:free, kimi-vl et gemini-flash-latest / 2.0-flash
+   répondaient 404 → chaque analyse d'images du Chat échouait et retombait
+   en texte seul. Liste = celle du kit, éprouvée en production. */
 const OR_VISION_MODELS = [
-  'qwen/qwen2.5-vl-72b-instruct:free',
-  'google/gemma-3-27b-it:free',
-  'meta-llama/llama-4-maverick:free',
+  'google/gemma-4-31b-it:free',
   'nvidia/nemotron-3.5-super-vl:free',
-  'mistralai/mistral-small-3.1-24b-instruct:free',
-  'moonshotai/kimi-vl-a3b-thinking:free'
+  'particle-ai/particle-1:free',
+  'google/gemma-4-26b-a4b-it:free',
+  'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free'
 ];
 const GROQ_VISION_MODELS = [
-  'meta-llama/llama-4-scout-17b-16e-instruct',
-  'meta-llama/llama-4-maverick-17b-128e-instruct'
+  'qwen/qwen3.8-27b'
 ];
-const GEMINI_VISION_MODELS = ['gemini-flash-latest', 'gemini-2.0-flash'];
+const GEMINI_VISION_MODELS = ['gemini-3.8-flash', 'gemini-flash-lite-latest'];
 
 function visionLooksUseless(text) {
   const t = String(text || '').trim();
@@ -775,7 +779,32 @@ module.exports = async function handler(request, response) {
         creditsRemaining: kitCredit.remaining || 0
       });
     }
-    return require('../_shared/arvx-ai-handler.js')(request, response);
+    /* ✅ v10.20 — ZÉRO CONSOMMATION SANS SERVICE (audit) : le crédit était
+       débité AVANT l'appel IA ; si le kit échoue ensuite (400/413/429 IP/502
+       ai_error, exception), la requête est remboursée dans la MÊME poche.
+       Les pages clientes ne voient donc jamais un crédit brûlé par une panne. */
+    const kitHandler = require('../_shared/arvx-ai-handler.js');
+    const kitRefund = async () => {
+      if (kitCredit.mode === 'premium') return;
+      try {
+        await refundCredits(getAdminServices().db, kitUser.uid, kitPage === 'chat' ? COSTS.chat : COSTS.resume, kitPage);
+        console.log('[ARV kit] échec kit → crédit remboursé (réserve', kitPage + ')');
+      } catch (refundErr) {
+        console.error('[ARV kit] remboursement impossible:', refundErr.message);
+      }
+    };
+    try {
+      await kitHandler(request, response);
+      if (response.statusCode !== 200) await kitRefund();
+    } catch (kitError) {
+      console.error('ARV kit handler error:', kitError.message);
+      await kitRefund();
+      if (!response.headersSent) {
+        return jsonError(response, 502, 'IA indisponible — requête non débitée.', 'AI_ERROR');
+      }
+      return;
+    }
+    return;
   }
   if (request.method !== 'POST') {
     response.setHeader('Allow', 'POST');
@@ -1094,6 +1123,14 @@ module.exports = async function handler(request, response) {
     if (reservation?.flashMode && !reservation?.premium) {
       try {
         await refundCredits(getAdminServices().db, uid, COSTS.flash, 'flash');
+      } catch (_) {}
+    }
+    /* ✅ v10.20 — crédit « chat » débité (creditMode) puis échec IA → remboursé
+       dans la même poche. Même règle que le flash : une génération qui échoue
+       ne coûte rien (le message de repli n'est pas une génération). */
+    if (reservation?.creditMode && !reservation?.premium) {
+      try {
+        await refundCredits(getAdminServices().db, uid, COSTS.chat, 'chat');
       } catch (_) {}
     }
 

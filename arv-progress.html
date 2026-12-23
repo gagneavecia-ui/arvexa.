@@ -8719,7 +8719,13 @@ function openAddCourseModal(context) {
          aucun risque de section en double, aucun crédit consommé. */
       const submitOnce = () => (isSectionCtx
         ? callApi('createSection', { subject: submitCtx.subject, chapterId: submitCtx.chapterId, rawInput }, 1, false, { keepalive: true })
-        : callApi('autoAddSection', { rawInput }, 1, false, { keepalive: true }));
+        /* ✅ v10.20 — pipeline photo/PDF : l'OCR a DÉJÀ débité 1 requête (kit).
+           pipelineOcrBilled=1 → le serveur compense la création de section
+           (une seule facturation pour tout le pipeline, règle produit). */
+        : callApi('autoAddSection', {
+            rawInput,
+            pipelineOcrBilled: (acJob.active && (acJob.kind === 'photos' || acJob.kind === 'pdf')) ? 1 : 0
+          }, 1, false, { keepalive: true }));
       result = await submitOnce().catch(async (firstErr) => {
         const st = firstErr && firstErr.status;
         const retryable = st === 503 || st === 502 || (!st && firstErr && firstErr.code !== 'NETWORK_ERROR'

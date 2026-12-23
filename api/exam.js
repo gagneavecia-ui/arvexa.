@@ -454,8 +454,9 @@ function getProviders() {
     providers.push(
       // ✅ v8.73a-fix2 — ORDRE PAR VITESSE : flash-lite (le plus rapide) →
       // flash → 3.8-flash (le plus lent, > 60 s constaté sur un examen complet).
+      // ✅ v10.20 — gemini-flash-latest répondu 404 (sonde 17/12/2026, cf. kit
+      // _shared) : remplacé par gemini-3.8-flash en 2ᵉ, déjà présent en 3ᵉ.
       { name: 'Gemini/flash-lite-latest', key: process.env.GEMINI_API_KEY, gemini: true, endpoint: 'https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-lite-latest:generateContent', model: 'gemini-flash-lite-latest' },
-      { name: 'Gemini/flash-latest', key: process.env.GEMINI_API_KEY, gemini: true, endpoint: 'https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:generateContent', model: 'gemini-flash-latest' },
       { name: 'Gemini/gemini-3.8-flash', key: process.env.GEMINI_API_KEY, gemini: true, endpoint: 'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent', model: 'gemini-3.8-flash' }
     );
   }
@@ -3693,11 +3694,29 @@ async function examHandler(request, response) {
         try { await releaseFreeGeneration(verifiedUser.uid, reservation.usageDate); } catch (_) {}
       }
 
+      /* ✅ v10.20 — ZÉRO REQUÊTE PAYÉE SANS ÉPREUVE (audit) : le crédit « exam »
+         débité (creditMode) est remboursé sur les chemins qui ne livrent PAS
+         d'épreuve réelle (échec entraînement 502, épreuve « indisponible »).
+         Le repli pool reste facturé : il fournit une vraie épreuve corrigée. */
+      const refundExamCredit = async () => {
+        if (reservation?.creditMode && !reservation?.premium) {
+          try {
+            const { refundCredits } = require('./_credits');
+            await refundCredits(getAdminServices().db, verifiedUser.uid, COSTS.exam, 'exam');
+            reservation.creditMode = false; /* garde anti double-remboursement */
+            console.log('[EXAM] échec génération → crédit exam remboursé');
+          } catch (refundErr) {
+            console.error('[EXAM] remboursement impossible:', refundErr.message);
+          }
+        }
+      };
+
       // ✅ v8.73a — MODE ENTRAÎNEMENT : le pool ne contient PAS le chapitre du
       // cahier de l'élève → un examen pool serait HORS SUJET tout en étant
       // présenté comme « ton entraînement ». On refuse ce mensonge : message
       // clair de re-tentative (le retry interne des relais rend ce cas rare).
       if (body.notebookContext) {
+        await refundExamCredit();
         return response.status(502).json({
           success: false,
           error: 'La fabrication de ton entraînement a échoué cette fois (relais IA momentanément saturés). Réessaie dans quelques secondes : ton cours est bien lu.',
@@ -3712,6 +3731,7 @@ async function examHandler(request, response) {
         return response.status(200).json({ success: true, exam: pooled, fallback: true, source: 'pool' });
       }
 
+      await refundExamCredit();
       return response.status(200).json({
         success: true,
         exam: await buildUnavailableExam(body),

@@ -4976,7 +4976,9 @@ API : window.ArvexaProgress.{notifyChange, chapterTotal, subjectTotals, getStats
             study: (data.smart && data.smart.study) || data.studyTime,
             summary: data.summary,
             subjects: data.subjects,
-            lacune: (data.smart && data.smart.lacune) || null
+            lacune: (data.smart && data.smart.lacune) || null,
+            /* ✅ v10.19 — la série serveur voyage avec le cache (avant : perdue) */
+            streak: data.streak || null
           }));
           window.dispatchEvent(new Event('arvexa-progress-updated'));
         } catch (e) {}
@@ -5480,6 +5482,16 @@ API : window.ArvexaProgress.{notifyChange, chapterTotal, subjectTotals, getStats
     return M.steps.filter(function (s) { return status(s) === 'done'; }).length;
   }
 
+  /* ✅ v10.19 — objectif du parcours officiel : Σ des totalSections du
+     manifest parcours.json (le nombre de sections que couvre le programme
+     de la classe). Sert de dénominateur à la barre de progression. */
+  function psSectionsTarget() {
+    try {
+      if (!M || !M.steps) return 0;
+      return M.steps.reduce(function (a, s) { return a + (Number(s && s.totalSections) || 0); }, 0);
+    } catch (eP) { return 0; }
+  }
+
   /* ---------- helpers ---------- */
   function esc(t) {
     return String(t == null ? '' : t).replace(/[&<>"']/g, function (c) {
@@ -5617,7 +5629,9 @@ API : window.ArvexaProgress.{notifyChange, chapterTotal, subjectTotals, getStats
       var dash = JSON.parse(localStorage.getItem(DASH_CACHE_KEY) || 'null');
       if (dash && dash._uid && uid && dash._uid !== uid) dash = null;
       if (dash && dash.smart && dash.subjects) {
-        return { success: true, study: dash.smart.study || dash.studyTime, summary: dash.summary, subjects: dash.subjects, lacune: dash.smart.lacune || null };
+        /* ✅ v10.19 — la série serveur du cache tableau de bord suit (avant :
+           champ perdu → série à 0 sur le fallback) */
+        return { success: true, study: dash.smart.study || dash.studyTime, summary: dash.summary, subjects: dash.subjects, lacune: dash.smart.lacune || null, streak: dash.streak || null };
       }
     } catch (e) {}
     return null;
@@ -5764,6 +5778,15 @@ API : window.ArvexaProgress.{notifyChange, chapterTotal, subjectTotals, getStats
 
   function savePaintSnapshot(d, ph, pct, lacT) {
     var byId = function (id) { return document.getElementById(id); };
+    /* ✅ v10.19 — on ne fige JAMAIS un état vide : si le serveur a échoué
+       silencieusement (503 incident quota, cache à 0), un instantané
+       « 0 sections » serait re-joué à chaque ouverture et la carte semblerait
+       ne jamais bouger. Sans données réelles, on conserve le précédent
+       instantané (les données vivantes reprennent dès que le serveur répond). */
+    try {
+      var __sum = (d && d.summary) || {};
+      if (!(Number(__sum.totalSections) || 0) && !(Number(__sum.totalChapters) || 0)) return;
+    } catch (eG) {}
     try {
       localStorage.setItem(PAINT_KEY, JSON.stringify({
         uid: __smartUid(), at: Date.now(),
@@ -5827,7 +5850,19 @@ API : window.ArvexaProgress.{notifyChange, chapterTotal, subjectTotals, getStats
     var study = (d && d.study) || {};
     var summary = (d && d.summary) || {};
     var lac = (d && d.lacune) || null;
-    var pct = M ? Math.round(doneCount() / Math.max(1, M.steps.length) * 100) : null;
+    /* ✅ v10.19 — BARRE % REBRANCHÉE SUR LE RÉEL (cause du bug « barre de
+       pourcentage qui reste toujours à zéro » dans la carte Mon parcours) :
+       l'ancienne formule comptait les étapes d'un plan mort — les boutons de
+       validation sont inaccessibles depuis v8.51a et le compteur de lectures
+       n'a plus AUCUN écrivain depuis v10.5 → numérateur toujours 0 → 0 %.
+       Nouvelle formule : sections réellement ajoutées (summary.totalSections,
+       la MÊME source que progression.html) / objectif du programme officiel
+       (Σ totalSections de parcours.json). */
+    var pct = null;
+    var psTarget = psSectionsTarget();
+    if (psTarget > 0) {
+      pct = Math.min(100, Math.round((Number(summary.totalSections) || 0) / psTarget * 100));
+    }
     var byId = function (id) { return document.getElementById(id); };
 
     /* ✅ v8.82 — titre FIGÉ : « Ton parcours » (plus d'objectif variable). */
@@ -5868,7 +5903,14 @@ API : window.ArvexaProgress.{notifyChange, chapterTotal, subjectTotals, getStats
          ne peut plus basculer d'une source à l'autre ni retomber à « … »
          pendant une session. */
       var sSrv = 0;
-      try { sSrv = Math.max(0, Math.floor(Number((d && d.streak && (d.streak.current || d.streak.count)) || 0))); } catch (eS0) {}
+      try {
+        /* ✅ v10.19 — la série serveur peut arriver en OBJET {current, best}
+           (getDashboard/getSmartCard) ou en NOMBRE (anciens caches) : les
+           deux formes sont acceptées — avant, la forme nombre tombait à 0. */
+        var __sv = (d && d.streak);
+        var __sn = (typeof __sv === 'number') ? __sv : ((__sv && (__sv.current || __sv.count)) || 0);
+        sSrv = Math.max(0, Math.floor(Number(__sn) || 0));
+      } catch (eS0) {}
       var sTxt = '';
       try {
         if (window.ARVEXA_STREAK && typeof window.ARVEXA_STREAK.display === 'function') {
@@ -6054,6 +6096,11 @@ API : window.ArvexaProgress.{notifyChange, chapterTotal, subjectTotals, getStats
     window.addEventListener('arvexa-progress-updated', function () {
       loadLocal();
       renderIndexCard();
+      /* ✅ v10.19 — les compteurs REQUIÈRENT le serveur : chaque événement de
+         progression relance aussi la lecture getSmartCard (throttlée en
+         amont) — avant, l'événement ne reprenait que le cache local, qui
+         restait à zéro tant qu'aucun snapshot users/{uid} ne passait. */
+      setTimeout(fetchSmart, 600);
     });
     window.addEventListener('arvexa-streak-change', function () {
       loadLocal();

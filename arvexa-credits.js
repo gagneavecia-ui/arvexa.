@@ -50,10 +50,21 @@
     if (ce && typeof ce.toDate === 'function') expMs = ce.toDate().getTime();
     else if (ce && ce.seconds) expMs = ce.seconds * 1000;
     else if (ce instanceof Date) expMs = ce.getTime();
+    /* ✅ v10.19 — l'affichage Premium respecte la FIN d'abonnement (le
+       serveur et toutes les pages la vérifient déjà ; ce magasin local
+       l'ignorait → les jetons « ∞ » restaient affichés après l'expiration,
+       donnant l'impression qu'un abonnement « ne finit jamais »). */
+    var subMs = 0;
+    var se = userData.subscriptionEndDate;
+    if (se && typeof se.toDate === 'function') subMs = se.toDate().getTime();
+    else if (se && se.seconds) subMs = se.seconds * 1000;
+    else if (se instanceof Date) subMs = se.getTime();
+    else if (typeof se === 'string') { var t = new Date(se).getTime(); if (!isNaN(t)) subMs = t; }
     if (userData.uid) s.uid = userData.uid;
     s.premium = (userData.premium === true || userData.isUnlocked === true || userData.hasDeposited === true)
       && !(userData.subscriptionStatus === 'expired')
-      && (!expMs || expMs > Date.now());
+      && (!expMs || expMs > Date.now())
+      && (!subMs || subMs > Date.now());
     s.expiryMs = expMs || 0;
     s.resume = Math.max(0, Number(userData.aiCreditsResume || 0));
     s.exam = Math.max(0, Number(userData.aiCreditsExam || 0));

@@ -48,20 +48,22 @@ const RETRY_BACKOFF_MS = 1500;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-/* ✅ v8.42 — cascade réordonnée : les modèles qui lisent le mieux
-   l'ÉCRITURE MANUSCRITE (photos de cahier — demande propriétaire : « Lisa
-   n'arrive pas à extraire les éléments sur une image, photos de mon cahier,
-   il faut qu'il arrive à extraire ces images ») passent EN PREMIER ;
-   qwen2.5-vl-72b et gemma-3 sont les meilleurs lecteurs gratuits de
-   manuscrit, nemotron reste en secours (testé, rapide). */
+/* ✅ v10.19 — CASCADE OCR RECALIBRÉE (cause de la panne « résumé par image » :
+   la v10.14 avait remplacé ce fichier par la copie draft v8.42 dont les noms
+   de modèles sont MORTS — qwen2.5-vl-72b:free, gemma-3-27b:free, dots-3,
+   mistral-small-3.1:free, kimi-vl retirés d'OpenRouter (404/400) ; gemini-
+   flash-latest / 2.0-flash → 404 chez Gemini ; llama-4-scout / maverick
+   retirés du catalogue Groq (404). Chaque appel OCR échouait → 502 ai_error
+   → l'écran « lecture des images » tournait sans fin.
+   Liste réalignée sur le SONDAGE RÉEL v10.9f (17/12/2026) : seuls ces
+   modèles :free acceptent encore UNE image. Ordre = meilleurs lecteurs de
+   manuscrit d'abord. */
 const OR_VISION = [
-  'qwen/qwen2.5-vl-72b-instruct:free',
-  'google/gemma-3-27b-it:free',
-  'meta-llama/llama-4-maverick:free',
+  'google/gemma-4-31b-it:free',
   'nvidia/nemotron-3.5-super-vl:free',
-  'dots-studio/dots-3-note-preview:free',
-  'mistralai/mistral-small-3.1-24b-instruct:free',
-  'moonshotai/kimi-vl-a3b-thinking:free',
+  'particle-ai/particle-1:free',
+  'google/gemma-4-26b-a4b-it:free',
+  'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free',
 ];
 
 /* ✅ v8.42 — détection de réponses INUTILES : un modèle qui répond « je ne
@@ -77,14 +79,18 @@ function looksUseless(text) {
   return false;
 }
 
-/* ✅ v8.39 — Gemini : plusieurs modèles + deux styles d'authentification
-   (les nouvelles clés « AQ.… » n'acceptent pas toujours x-goog-api-key) */
-const GEMINI_MODELS = ['gemini-flash-latest', 'gemini-2.0-flash'];
+/* ✅ v10.19 — recalibrage Gemini (sonde v10.9b du 17/12/2026 :
+   gemini-flash-latest / 2.5 / 2.0 répondaient TOUS 404 ; le nom vivant est
+   gemini-3.8-flash). Les anciens noms restent en secours, inoffensifs. */
+const GEMINI_MODELS = ['gemini-3.8-flash', 'gemini-flash-latest', 'gemini-2.5-flash', 'gemini-2.0-flash'];
 
-/* ✅ v8.39 — Groq : 2 modèles vision en cascade */
+/* ✅ v10.19 — Groq vision recalibré (v10.2 : Llama 4 Scout retiré du
+catalogue public en juillet 2026, Maverick en mars 2026 → 404 à chaque OCR).
+Le modèle vision PUBLIC actuel de Groq est Qwen 3.8 27B (docs vision : 3
+images max, image = 2048 tokens). */
 const GROQ_VISION = [
-  'meta-llama/llama-4-scout-17b-16e-instruct',
-  'meta-llama/llama-4-maverick-17b-128e-instruct',
+  'qwen/qwen3.8-27b',
+  'meta-models/muse-spark-open', /* aperçu limité : 404 inoffensif si absent */
 ];
 
 /* ── utilitaires de réponse (CORS partout) ────────────────────────── */

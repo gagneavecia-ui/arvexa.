@@ -19,6 +19,42 @@ import { notifyTelegramBestEffort, escapeMarkdown } from './_telegram.mjs';
 const REFERRAL_COMMISSION_RATE = 0.10;
 const REFERRAL_COMMISSION_RENEWAL = 0.20;
 
+/* ✅ v10.19 — FIN D'ABONNEMENT = MINUIT PILE (demande du propriétaire :
+   « mon abonnement devrait finir le 23 à minuit pile »). Avant : la fin
+   était l'instant d'activation + 1 mois CalENDrier, HEURE PRÉSERVÉE et
+   horloge serveur UTC → un abonnement pris le 23 à 18 h restait Premium
+   tout le 23 (jusqu'à 18 h/19 h heure du Niger) voire jusqu'au 24.
+   Norme implémentée : le jour D (heure du Niger, UTC+1 fixe, pas de
+   changement d'heure) couvre D..D+N-1 ; l'abonnement expire à 00:00
+   entrant dans le jour anniversaire D+N, c'est-à-dire à MINUIT PILE.
+   Le champ Firestore reste un Timestamp UTC : les 18 vérifications
+   existantes (serveur + pages) restent valides sans aucune modification. */
+const NIAMEY_OFFSET_MS = 60 * 60 * 1000; /* UTC+1 (Africa/Niamey, sans DST) */
+function niameyCalendarDay(d) {
+  const shifted = new Date(d.getTime() + NIAMEY_OFFSET_MS);
+  return { y: shifted.getUTCFullYear(), m: shifted.getUTCMonth(), d: shifted.getUTCDate() };
+}
+/* Minuit du Niger ENTRANT dans le jour {y,m,d} → instant UTC. */
+function niameyMidnightOf(y, m, d) {
+  return new Date(Date.UTC(y, m, d, 0, 0, 0) - NIAMEY_OFFSET_MS);
+}
+/* Dernier jour réel du mois cible (31 janv. + 1 mois → 28/29 févr.). */
+function clampToMonthLength(y, m, d) {
+  const last = new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
+  return Math.min(d, last);
+}
+function subscriptionEndDateFrom(anchor, plan) {
+  const { y, m, d } = niameyCalendarDay(anchor);
+  if (plan === 'annual') {
+    const ny = y + 1;
+    return niameyMidnightOf(ny, m, clampToMonthLength(ny, m, d));
+  }
+  const nm = m + 1;
+  const ny = y + Math.floor(nm / 12);
+  const nmc = nm % 12;
+  return niameyMidnightOf(ny, nmc, clampToMonthLength(ny, nmc, d));
+}
+
 /**
  * ✅ v9.6 — RÉSERVATION ATOMIQUE du checkout (anti double-crédit) :
  * le webhook SasPay et le canal vérification serveur peuvent arriver en
@@ -137,12 +173,11 @@ async function activateCheckoutInner(db, pendingRef, pending, paidAmount, meta =
     console.log('✅ Crédits ajoutés pour', pending.uid, `(+${creditsAmount}, réserve ${creditPage || 'globale'}, solde ${creditResult.credits}, ${paidAmount} XOF)`);
   } else {
     // ═══ ABONNEMENT (flux historique) + purchase ═══
-    const endDate = new Date(now);
-    if (pending.plan === 'annual') {
-      endDate.setFullYear(endDate.getFullYear() + 1);
-    } else {
-      endDate.setMonth(endDate.getMonth() + 1);
-    }
+    /* ✅ v10.19 — fin = MINUIT PILE (heure du Niger) du jour anniversaire :
+       pris le 23 → couvre jusqu'au 22 inclus, expiré dès 00:00 du 23.
+       (L'ancienne formule conservait l'heure d'activation et utilisait
+       l'horloge UTC du serveur → fin en pleine journée du 23.) */
+    const endDate = subscriptionEndDateFrom(now, pending.plan);
 
     const batch = db.batch();
     batch.update(userRef, {

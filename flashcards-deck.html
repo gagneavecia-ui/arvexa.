@@ -351,8 +351,13 @@
       }
     }
 
-    /* ✅ v10.9 — SONS DISCRETS (Web Audio inline, même moteur que Résumé/Épreuve) :
-       retour de carte → 'tick' · fin de pile → 'chime' */
+    /* ✅ v10.9 — SONS DISCRETS (Web Audio inline, même moteur que Résumé/Épreuve) */
+    /* ✅ v10.19 — DEMANDE PROPRIÉTAIRE : « lorsque on appuie sur les cartes on
+       a des sons doux pas violent — doux comme couk couk ». UN seul son
+       'couk' (deux petits toc-tocs graves très doux) pour TOUTES les
+       pressions sur les cartes (retournement, précédent, suivant). Fin de
+       pile silencieuse (pas de carillon). Les anciennes variantes v10.10
+       directionnelles (flipA/flipB/navFwd/navBack) sont retirées. */
     window.ARVX_SND = (function () {
       let ctx = null;
       let unlocked = false;
@@ -378,17 +383,14 @@
         o.start(t0); o.stop(t0 + dur + 0.05);
       }
       const SOUNDS = {
-        ding:  () => { tone(880, 0.16, 'sine', 0.085); tone(1318, 0.20, 'sine', 0.065, 0.09); },
-        chime: () => { [523.25, 659.25, 783.99, 1046.5].forEach((f, i) => tone(f, 0.30, 'sine', 0.075, i * 0.11)); },
-        pop:   () => tone(320, 0.09, 'triangle', 0.11, 0, 170),
-        tick:  () => tone(1050, 0.05, 'sine', 0.04),
-        err:   () => { tone(220, 0.22, 'sine', 0.09); tone(183, 0.26, 'sine', 0.08, 0.15); },
-        click: () => tone(660, 0.05, 'sine', 0.045),
-        /* ✅ v10.10 — sons DISTINCTS (demande propriétaire : « le retournement dans un sens ne doit pas avoir le même son que dans l'autre, et le fait d'avancer et de reculer doit avoir plusieurs sons assez différents les uns des autres ») */
-        flipA:   () => tone(420, 0.10, 'triangle', 0.075, 0, 640),  /* recto → verso : balayage MONTANT */
-        flipB:   () => tone(640, 0.10, 'triangle', 0.075, 0, 400),  /* verso → recto : balayage DESCENDANT */
-        navFwd:  () => { tone(523.25, 0.08, 'sine', 0.055); tone(659.25, 0.10, 'sine', 0.05, 0.07); },  /* avancer : montée */
-        navBack: () => { tone(659.25, 0.08, 'sine', 0.055); tone(523.25, 0.10, 'sine', 0.05, 0.07); }   /* reculer : descente */
+        ding:  () => { tone(880, 0.16, 'sine', 0.06); tone(1318, 0.20, 'sine', 0.045, 0.09); },
+        chime: () => { [523.25, 659.25, 783.99].forEach((f, i) => tone(f, 0.30, 'sine', 0.05, i * 0.12)); },
+        pop:   () => tone(320, 0.09, 'triangle', 0.07, 0, 170),
+        tick:  () => tone(1050, 0.05, 'sine', 0.03),
+        err:   () => { tone(220, 0.22, 'sine', 0.06); tone(183, 0.26, 'sine', 0.05, 0.15); },
+        click: () => tone(660, 0.05, 'sine', 0.035),
+        /* ✅ v10.19 — « couk couk » : deux petits toc-tocs graves très doux */
+        couk:  () => { tone(300, 0.05, 'sine', 0.05); tone(235, 0.06, 'sine', 0.04, 0.085); }
       };
       return {
         play(name) {
@@ -402,20 +404,18 @@
       };
     })();
 
-    /* ✅ v10.10 — le sens du retournement décide du son : recto→verso = flipA,
-       verso→recto = flipB (deux balayages clairement différents) */
+    /* ✅ v10.19 — chaque pression sur la carte = le doux « couk couk » */
     function flipCardWithSound() {
       const card = $('deckCard');
-      const willShowBack = !card.classList.contains('flipped');
       card.classList.toggle('flipped');
-      try { if (window.ARVX_SND) ARVX_SND.play(willShowBack ? 'flipA' : 'flipB'); } catch (e) {}
+      try { if (window.ARVX_SND) ARVX_SND.play('couk'); } catch (e) {}
     }
     $('deckCard').addEventListener('click', flipCardWithSound);
     $('deckCard').addEventListener('keydown', (e) => {
       if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); flipCardWithSound(); }
     });
-    $('deckPrev').addEventListener('click', () => { if (deckPos > 0) { deckPos--; paintCard(); try { if (window.ARVX_SND) ARVX_SND.play('navBack'); } catch (e) {} } });
-    $('deckNext').addEventListener('click', () => { if (deckPos < deck.length - 1) { deckPos++; paintCard(); try { if (window.ARVX_SND) ARVX_SND.play('navFwd'); } catch (e) {} } else { try { if (window.ARVX_SND) ARVX_SND.play('chime'); } catch (e) {} } });
+    $('deckPrev').addEventListener('click', () => { if (deckPos > 0) { deckPos--; paintCard(); try { if (window.ARVX_SND) ARVX_SND.play('couk'); } catch (e) {} } });
+    $('deckNext').addEventListener('click', () => { if (deckPos < deck.length - 1) { deckPos++; paintCard(); try { if (window.ARVX_SND) ARVX_SND.play('couk'); } catch (e) {} } });
     $('deckAgain').addEventListener('click', () => { window.location.href = 'flashcards.html'; });
 
     document.addEventListener('DOMContentLoaded', boot);

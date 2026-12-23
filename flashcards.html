@@ -484,10 +484,11 @@
 }
 </script>
 <script>
-/* ✅ v10.10 — SONS PREMIUM DOUX ARVEXA (Web Audio inline : zéro fichier,
-   zéro réseau, zéro latence — 100 % fiable) : génération lancée → 'start' ·
-   cartes prêtes → 'chime' · erreur → 'err'. Réglage persistant :
-   localStorage arvexa_sounds = 'on' | 'off' (défaut : on). */
+/* ✅ v10.19 — SONS DOUX LIMITÉS ARVEXA (Web Audio inline : zéro fichier,
+   zéro réseau, zéro latence — 100 % fiable). Demande propriétaire :
+   « uniquement : lancer la création → 'start' · cartes prêtes → 'chime' —
+   des sons assez doux ». Erreur silencieuse (message écran). Réglage
+   persistant : localStorage arvexa_sounds = 'on' | 'off' (défaut : on). */
 window.ARVX_SND = (function () {
   let ctx = null;
   let unlocked = false;
@@ -513,11 +514,11 @@ window.ARVX_SND = (function () {
     o.start(t0); o.stop(t0 + dur + 0.05);
   }
   const SOUNDS = {
-    ding:  () => { tone(880, 0.16, 'sine', 0.085); tone(1318, 0.20, 'sine', 0.065, 0.09); },
-    chime: () => { [523.25, 659.25, 783.99, 1046.5].forEach((f, i) => tone(f, 0.30, 'sine', 0.075, i * 0.11)); },
-    start: () => { tone(392, 0.10, 'sine', 0.055); tone(523.25, 0.16, 'sine', 0.055, 0.09); },
-    err:   () => { tone(220, 0.22, 'sine', 0.09); tone(183, 0.26, 'sine', 0.08, 0.15); },
-    click: () => tone(660, 0.05, 'sine', 0.045)
+    ding:  () => { tone(880, 0.16, 'sine', 0.06); tone(1318, 0.20, 'sine', 0.045, 0.09); },
+    chime: () => { [523.25, 659.25, 783.99].forEach((f, i) => tone(f, 0.30, 'sine', 0.05, i * 0.12)); },
+    start: () => { tone(392, 0.10, 'sine', 0.04); tone(523.25, 0.16, 'sine', 0.04, 0.09); },
+    err:   () => { tone(220, 0.22, 'sine', 0.06); tone(183, 0.26, 'sine', 0.05, 0.15); },
+    click: () => tone(660, 0.05, 'sine', 0.035)
   };
   return {
     play(name) {
@@ -946,7 +947,6 @@ window.ARVX_SND = (function () {
       console.error('Flash cards :', err);
       clearInterval(genTick);
       $('genSteps').classList.remove('show');
-      try { if (window.ARVX_SND) ARVX_SND.play('err'); } catch (e) {} /* ✅ v10.10 — son doux d'échec */
       toast(err.message || 'Erreur — réessaie.', false);
     } finally {
       generating = false;

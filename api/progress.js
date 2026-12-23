@@ -3435,7 +3435,14 @@ async function getSmartCard(uid) {
     },
     summary: { totalChapters: (dashboard.summary || {}).totalChapters || 0, totalSections: (dashboard.summary || {}).totalSections || 0, subjectsCount: subjects.length },
     subjects,
-    lacune
+    lacune,
+    /* ✅ v10.19 — la série 🔥 du SERVEUR voyage enfin jusqu'à la carte de
+       l'accueil : getDashboard la calcule déjà ({current, best}) mais
+       getSmartCard la perdait → l'accueil n'affichait que la série locale,
+       et le nombre de sections/la progression restaient à 0 sur un nouvel
+       appareil. (demande propriétaire : « le nombre de sections ajoutées
+       n'est jamais mis à jour ») */
+    streak: dashboard.streak || null
   };
 }
 

@@ -222,6 +222,8 @@ export default async function handler(req, res) {
    (aucune donnée client exposée, activations légitimes seulement).
    ═══════════════════════════════════════════════════════════════════ */
 const RESCAN_MAX = 50; // garde-fou : jamais plus de 50 checkouts par passage
+/* ✅ v10.20 — limiteur dédié du rescan (6 req/min/IP, cf. ci-dessous) */
+const RESCAN_RATE = new Map();
 
 async function rescanPaiements(req, res) {
   const cronSecret = (process.env.CRON_SECRET || '').trim();
@@ -229,6 +231,24 @@ async function rescanPaiements(req, res) {
     const auth = String(req.headers.authorization || '');
     if (auth !== `Bearer ${cronSecret}`) {
       return res.status(401).json({ ok: false, error: 'unauthorized' });
+    }
+  }
+
+  /* ✅ v10.20 — ANTI-ABUS (audit) : en attendant qu'un CRON_SECRET soit
+     configuré (le endpoint reste ouvert sinon, mais fail-closed), chaque IP
+     est limitée à 6 rescans / minute (limiteur DÉDIÉ, plus strict que le
+     30/min du POST) — un appel entrant déclenche jusqu'à 50 interrogations
+     SasPay côté serveur, il ne doit pas pouvoir être marteauté. */
+  {
+    const ip = String(req.headers['x-forwarded-for'] || req.socket?.remoteAddress || 'ip').split(',')[0].trim();
+    const now = Date.now();
+    const entry = RESCAN_RATE.get(ip);
+    if (!entry || now > entry.reset) RESCAN_RATE.set(ip, { count: 1, reset: now + 60000 });
+    else {
+      entry.count += 1;
+      if (entry.count > 6) {
+        return res.status(429).json({ ok: false, error: 'Trop de rescans — patiente un instant.' });
+      }
     }
   }
 

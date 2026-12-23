@@ -6,6 +6,7 @@
 <meta name="theme-color" content="#0A0A0A">
 <script>(function(){try{if(localStorage.getItem('arvexa-theme')==='light')document.documentElement.setAttribute('data-theme','light')}catch(e){}})();</script>
 <script src="theme.js"></script>
+<script src="arvexa-sound.js" defer></script><!-- v10.18 moteur sonore centralise (Silent Luxury) -->
   <script src="arvexa-spa.js"></script><!-- ✅ v8.77a — navigation SPA sans chargement --><script src="arvexa-loading-cap.js" defer></script><script src="arvexa-loader.js" defer></script><script src="wake-lock.js"></script><script src="arvexa-sidebar.js" defer></script><!-- ✅ v8.62a — menu latéral unifié (barre du haut identique partout) --><script src="arvexa-i18n.js" defer></script>
 <script src="arvx-ai.js" defer></script><!-- ✅ v8.38 — kit IA (OCR photos, pages PDF) pour le bouton Ajouter -->
 <script src="arvexa-sync.js" defer></script><!-- ✅ v8.0 sync Firebase des progressions (par compte) -->
@@ -3884,56 +3885,13 @@ function acClampWords(t, maxWords) {
    → 'start' · étape franchie → 'tick' · extraction terminée → 'ding' ·
    analyse terminée → 'success' · erreur → 'err' · doublon → 'pop' ·
    carte mentale posée → 'pop'. */
-window.ARVX_SND = (function () {
-  let ctx = null;
-  let unlocked = false;
-  function ensure() {
-    if (!ctx) {
-      try { ctx = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { return null; }
-    }
-    if (ctx && ctx.state === 'suspended') { try { ctx.resume(); } catch (e) {} }
-    return ctx;
-  }
-  ['pointerdown', 'touchstart', 'keydown'].forEach((ev) => {
-    window.addEventListener(ev, () => { ensure(); unlocked = true; }, { once: true, passive: true });
-  });
-  function tone(freq, dur, type, vol, delay, slide) {
-    const c = ensure(); if (!c) return;
-    const t0 = c.currentTime + (delay || 0);
-    const o = c.createOscillator(); const g = c.createGain();
-    o.type = type || 'sine';
-    o.frequency.setValueAtTime(freq, t0);
-    if (slide) o.frequency.exponentialRampToValueAtTime(slide, t0 + dur);
-    g.gain.setValueAtTime(0.0001, t0);
-    g.gain.exponentialRampToValueAtTime(vol || 0.10, t0 + 0.02);
-    g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
-    o.connect(g); g.connect(c.destination);
-    o.start(t0); o.stop(t0 + dur + 0.05);
-  }
-  const SOUNDS = {
-    ding:  () => { tone(880, 0.16, 'sine', 0.085); tone(1318, 0.20, 'sine', 0.065, 0.09); },
-    chime: () => { [523.25, 659.25, 783.99, 1046.5].forEach((f, i) => tone(f, 0.30, 'sine', 0.075, i * 0.11)); },
-    pop:   () => tone(320, 0.09, 'triangle', 0.11, 0, 170),
-    tick:  () => tone(1050, 0.05, 'sine', 0.04),
-    err:   () => { tone(220, 0.22, 'sine', 0.09); tone(183, 0.26, 'sine', 0.08, 0.15); },
-    click: () => tone(660, 0.05, 'sine', 0.045),
-    start:   () => { tone(392, 0.10, 'sine', 0.055); tone(523.25, 0.16, 'sine', 0.055, 0.09); },
-    success: () => { [587.33, 698.46, 880, 1174.66].forEach((f, i) => tone(f, 0.34, i === 3 ? 'sine' : 'triangle', 0.06, i * 0.12)); },
-    good:    () => { tone(783.99, 0.10, 'sine', 0.07); tone(1046.5, 0.16, 'sine', 0.06, 0.08); },
-    bad:     () => { tone(311.13, 0.12, 'triangle', 0.05); tone(246.94, 0.16, 'triangle', 0.05, 0.09); }
-  };
-  return {
-    play(name) {
-      try {
-        if (localStorage.getItem('arvexa_sounds') === 'off') return;
-        if (!ctx && !unlocked) return;
-        if (SOUNDS[name]) SOUNDS[name]();
-      } catch (e) {}
-    },
-    set(on) { try { localStorage.setItem('arvexa_sounds', on ? 'on' : 'off'); } catch (e) {} }
-  };
-})();
-function acSnd(n) { try { if (window.ARVX_SND) ARVX_SND.play(n); } catch (e) {} }
+/* ✅ v10.18 — SILENT LUXURY : moteur inline MIGRÉ vers arvexa-sound.js
+   (fichiers originaux + repli Web Audio, volume 60 %, activation globale,
+   priorités, anti-double). Règles Résumé (mission) : début du traitement →
+   processingPulse (UN SEUL par opération) · étapes intermédiaires / OCR /
+   progression PDF → SILENCE · résumé terminé → successSignature · erreur →
+   softAlert · annulation → AUCUN son (ni réussite tardive, ni alerte) */
+function acSnd(n) { try { if (window.ARVEXA_SND) ARVEXA_SND.play(n); } catch (e) {} } /* ✅ v10.18 — relais vers le moteur centralisé */
 
 var SUBJECTS = {
   mathematiques: { label: 'Mathématiques', emoji: '📐', profile: 'scientific' },
@@ -7151,8 +7109,7 @@ async function acOcrImages(images, onProgress, onBatchStart) {
     // une ULTIME tentative individuelle après la boucle (3e sécurité).
     if (!t) failedImages.push(...imgs);
     if (t) parts.push(t);
-    acSnd('tick'); /* ✅ v10.15 — un tick discret : un lot de lecture terminé */
-    // ✅ v8.41 — le pourcentage avance ICI (lot réellement terminé), jamais avant
+        // ✅ v8.41 — le pourcentage avance ICI (lot réellement terminé), jamais avant
     if (onProgress) onProgress(b + 1, batches.length, parts.join('\n\n'));
   }
   if (failedImages.length > 0) {
@@ -7256,7 +7213,7 @@ function acJobWatchdogClear() {
 function acJobWatchdogFire() {
   if (!acJob.active) return;
   acJob.watchdogFired = true;
-  acSnd('err');
+  acSnd('softAlert');
   if (acJob.kind === 'analyse') { try { acAnalysisStop(); } catch (e) {} }
   acJobStop();
   acLockSet(false);
@@ -7358,7 +7315,7 @@ function acJobBegin(kind, label) {
   acJobWatchdogArm(5 * 60 * 1000); // garde-fou : jamais enfermé plus de 5 min
   acPillUpdate();
   acJobStep(1, label);
-  acSnd('start'); /* ✅ v10.15 — son doux : le processus commence */
+  acSnd('processingPulse'); /* ✅ v10.18 — début du traitement (UN seul pulse par opération) */
   /* ✅ v8.89 — plus de miroir de notification : le suivi vit DANS la page
      verrouillée (les pop-ups sur les autres pages sont supprimés). */
 }
@@ -7504,7 +7461,7 @@ function acAnalysisPaint() {
     if (isRunning) run = i;
     row.classList.toggle('done', nextMark !== undefined ? pct >= nextMark : false);
   });
-  if (run >= 0 && run !== __acLastRunningStep) { acSnd('tick'); __acLastRunningStep = run; }
+  if (run >= 0 && run !== __acLastRunningStep) { __acLastRunningStep = run; } /* ✅ v10.18 — étape intermédiaire : silence */
   const pctEl = document.getElementById('acPct');
   const barEl = document.getElementById('acBarFill');
   const txtEl = document.getElementById('acProgTxt');
@@ -7567,7 +7524,7 @@ function acAnalysisMarkAllDone() {
     if (txtEl) txtEl.textContent = 'Analyse terminée — ton résumé arrive';
   }
   requestAnimationFrame(frame);
-  acSnd('success'); /* ✅ v10.15 — accord final : toutes les étapes cochées */
+  acSnd('successSignature'); /* ✅ v10.18 — résumé terminé */
 }
 function acAnalysisStop() {
   if (acAnalysisTimer) { clearInterval(acAnalysisTimer); acAnalysisTimer = null; }
@@ -7580,13 +7537,12 @@ function acFinishExtraction(text, sourceLabel) {
   // ✅ v8.41 — le texte extrait est désormais dans la file (statut « Prêt ») :
   // même si l'élève ferme tout, il le retrouvera en appuyant sur Ajouter.
   if (!text || String(text).trim().length === 0) {
-    acSnd('err'); /* ✅ v10.15 — rien n'a été lu */
+    acSnd('softAlert'); /* ✅ v10.15 — rien n'a été lu */
     showToast('Aucun texte lisible — essaie d\'autres images ou un PDF texte', 'error', 5000);
     acJobStop();
     if (__isAddCourseModalOpen) showModeChoiceSafe();
     return false;
   }
-  acSnd('ding'); /* ✅ v10.15 — carillon : extraction terminée, le texte arrive */
   const finished = String(text);
   // ✅ v8.41 — le contexte de l'EXTRACTION (cours ou section) accompagne son
   // texte : la rouverture ne peut pas l'égarer.
@@ -7822,8 +7778,7 @@ function openAddCourseModal(context) {
       <div id="acBody"></div>
     </div>
   `);
-  acSnd('click'); /* ✅ v10.15 — la modale s'ouvre avec un clic doux */
-
+  
   const acBody = $('acBody');
   let acText = resumeText;   // texte de la leçon (source de vérité)
   let acMode = null;        // mode actif : 'texte' | 'photos' | 'vocal' | 'pdf'
@@ -7926,8 +7881,7 @@ function openAddCourseModal(context) {
     `;
     acBody.querySelectorAll('.mode-card').forEach((card) => {
       card.addEventListener('click', () => {
-        acSnd('click'); /* ✅ v10.15 — son doux à chaque choix de mode */
-        const mode = card.dataset.mode;
+                const mode = card.dataset.mode;
         if (mode === 'texte') showTextMode();
         else if (mode === 'photos') startPhotoPicker();
         else if (mode === 'vocal') showVoiceMode();
@@ -8013,7 +7967,7 @@ function openAddCourseModal(context) {
         ta.value = acClampWords(ta.value, AC_MAX_WORDS);
         if (!warnedWords) {
           warnedWords = true;
-          acSnd('err');
+          acSnd('softAlert');
           showToast(`Limite atteinte : 4 000 mots maximum pour un cours tapé à la main`, 'info', 4200);
         }
       }
@@ -8094,14 +8048,12 @@ function openAddCourseModal(context) {
           // ✅ v8.42 — photos de cahier : 1600 px (plus de détail pour le
           // manuscrit) + enhancement automatique du contraste
           images.push(await window.ARVX_AI.compressImageFile(files[i], { maxSide: 1600, quality: 0.82, enhance: true }));
-          acSnd('tick'); /* ✅ v10.15 — image prête */
-        }
+                  }
         acBusy = false;
-        acSnd('pop'); /* ✅ v10.15 — les deux cases apparaissent */
-        showImagesReadyScreen(images);
+                showImagesReadyScreen(images);
       } catch (e) {
         acBusy = false;
-        acSnd('err');
+        acSnd('softAlert');
         showToast('Une image n\'a pas pu être lue — essaie une photo plus nette', 'error', 5000);
         showModeChoice();
       }
@@ -8171,7 +8123,7 @@ function openAddCourseModal(context) {
       acBusy = false;
       acJobStop();
       if (e.code !== 'AC_CANCELLED') {
-        acSnd('err');
+        acSnd('softAlert');
         showToast(window.ARVX_AI?.errMessage ? window.ARVX_AI.errMessage(e?.code || '') : (e.message || 'Résumé impossible'), 'error', 5000);
         showModeChoice();
       }
@@ -8197,7 +8149,7 @@ function openAddCourseModal(context) {
       if (!file) { showModeChoice(); return; }
       if (file.size > PDF_MAX_BYTES) {
         const mb = (file.size / (1024 * 1024)).toFixed(1).replace('.', ',');
-        acSnd('err');
+        acSnd('softAlert');
         showToast(`PDF trop volumineux (${mb} Mo) — la taille maximale est 7 Mo. Choisis un PDF plus léger.`, 'error', 6000);
         showModeChoice();
         return;
@@ -8223,7 +8175,7 @@ function openAddCourseModal(context) {
       pdf = await lib.getDocument({ data: await file.arrayBuffer() }).promise;
     } catch (e) {
       acBusy = false;
-      acSnd('err');
+      acSnd('softAlert');
       showToast('Impossible de lire ce PDF — essaie un autre fichier.', 'error', 5000);
       showModeChoice();
       return;
@@ -8264,12 +8216,12 @@ function openAddCourseModal(context) {
         : 'Téléverser les pages sélectionnées';
     };
     const togglePage = (n) => {
-      if (selected.has(n)) { selected.delete(n); acSnd('tick'); }
+      if (selected.has(n)) { selected.delete(n); } /* ✅ v10.18 — sélection ordinaire : silence */
       else if (selected.size >= AC_MAX_PAGES) {
-        acSnd('err');
+        acSnd('softAlert');
         showToast(`Maximum ${AC_MAX_PAGES} pages par résumé — décoche une page pour changer`, 'info', 3800);
         return;
-      } else { selected.add(n); acSnd('tick'); }
+      } else { selected.add(n); } /* ✅ v10.18 — sélection ordinaire : silence */
       const cell = grid.querySelector(`[data-page="${n}"]`);
       if (cell) cell.classList.toggle('sel', selected.has(n));
       refresh();
@@ -8303,19 +8255,16 @@ function openAddCourseModal(context) {
       selected.clear();
       for (let p = 1; p <= Math.min(numPages, AC_MAX_PAGES); p++) selected.add(p);
       grid.querySelectorAll('.ac-pdf-page').forEach((c) => c.classList.toggle('sel', selected.has(Number(c.dataset.page))));
-      acSnd('good');
-      refresh();
+            refresh();
     });
     $('acPdfNone').addEventListener('click', () => {
       selected.clear();
       grid.querySelectorAll('.ac-pdf-page').forEach((c) => c.classList.remove('sel'));
-      acSnd('tick');
-      refresh();
+            refresh();
     });
     goBtn.addEventListener('click', () => {
       if (selected.size === 0) return;
-      acSnd('click');
-      runPdfExtraction(file, [...selected].sort((a, b) => a - b));
+            runPdfExtraction(file, [...selected].sort((a, b) => a - b));
     });
     refresh();
   }
@@ -8370,7 +8319,7 @@ function openAddCourseModal(context) {
       acBusy = false;
       acJobStop();
       if (e.code !== 'AC_CANCELLED') {
-        acSnd('err');
+        acSnd('softAlert');
         showToast(e.message || 'Extraction impossible', 'error', 5000);
         showModeChoice();
       }
@@ -8548,7 +8497,7 @@ function openAddCourseModal(context) {
           if (acCountWords(total) > AC_MAX_WORDS) {
             acText = acClampWords(total, AC_MAX_WORDS);
             syncLive(); updateSubmit();
-            if (!capWarned) { capWarned = true; acSnd('err'); showToast('Limite de 4 000 mots atteinte — dictée arrêtée', 'info'); }
+            if (!capWarned) { capWarned = true; acSnd('softAlert'); showToast('Limite de 4 000 mots atteinte — dictée arrêtée', 'info'); }
             stopAcDictation();
             syncLive();
             return;
@@ -8708,7 +8657,7 @@ function openAddCourseModal(context) {
     acBody.innerHTML = acAnalysisScreenHtml();
     __acLastRunningStep = -1; /* ✅ v10.15 — repart du 1er tick d'étape */
     acAnalysisBegin();
-    acSnd('start'); /* ✅ v10.15 — son doux : l'analyse commence */
+    if (!acJob.active) acSnd('processingPulse'); /* ✅ v10.18 — un seul pulse par opération (l'extraction a déjà sonorisé si acJob.active) */
 
     try {
       let result;
@@ -8777,7 +8726,7 @@ function openAddCourseModal(context) {
       acAnalysisStop();
       acJobStop();
       try { if (window.ARVEXAWakeLock) window.ARVEXAWakeLock.release('analyse'); } catch (err) {}
-      acSnd('err'); /* ✅ v10.15 — son doux d'échec */
+      if (e.code !== 'AC_CANCELLED') acSnd('softAlert'); /* ✅ v10.18 — annulation → silence ; échec réel → softAlert */
       acLockSet(false); // ✅ v8.89 — l'écran se débloque, l'élève relance
       closeModal();
       __isAddCourseModalOpen = false;
@@ -8839,7 +8788,7 @@ function offerExistingSection(dup) {
      affiche la confirmation. Avant, le popup passait DERRIÈRE la modale
      (z-index 9999 < 11000) : rien n'était cliquable, l'écran semblait figé.
      Son doux « pop » : le doublon est reconnu. */
-  acSnd('pop');
+  acSnd('softAlert'); /* ✅ v10.18 — ajout impossible (doublon) */
   try { closeModal(); } catch (e) {}
   __isAddCourseModalOpen = false;
   try { acPillUpdate(); } catch (e) {}

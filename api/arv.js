@@ -947,11 +947,7 @@ module.exports = async function handler(request, response) {
       remaining: null,
       usageDate: null,
       flashMode: true,
-      flashRemaining: flashPremium ? null : (flashResult ? flashResult.remaining : null),
-      /* ✅ v10.18 — reçu de consommation flash : le remboursement après échec
-         restitue chaque unité dans SA poche d'origine (page « flash » ou
-         réserve globale héritée), jamais dans la mauvaise poche. */
-      flashReceipt: (flashPremium || !flashResult) ? null : (flashResult.receipt || null)
+      flashRemaining: flashPremium ? null : (flashResult ? flashResult.remaining : null)
     };
   } else {
     try {
@@ -972,9 +968,6 @@ module.exports = async function handler(request, response) {
             reservation.limitReached = false;
             reservation.creditMode = true;
             reservation.creditRemaining = creditResult.remaining;
-            /* ✅ v10.18 — reçu de consommation chat : le remboursement après
-               échec IA restitue chaque unité dans SA poche d'origine. */
-            reservation.creditReceipt = creditResult.receipt || null;
           }
         } catch (creditError) {
           console.error('ARV credits error:', creditError.message);
@@ -1097,31 +1090,11 @@ module.exports = async function handler(request, response) {
     if (reservation?.usageDate) {
       await releaseArvUsage(uid, reservation.usageDate);
     }
-    /* ✅ v8.77a — paquet flash débité mais échoué → recrédité (jamais de perte).
-       ✅ v10.18 — remboursement guidé par le reçu : provenance exacte
-       (poche « flash » ou réserve globale), idempotent (pas de double crédit). */
+    /* ✅ v8.77a — paquet flash débité mais échoué → recrédité (jamais de perte) */
     if (reservation?.flashMode && !reservation?.premium) {
       try {
-        await refundCredits(getAdminServices().db, uid, COSTS.flash, 'flash', { receipt: reservation.flashReceipt });
-        reservation.flashMode = false;
+        await refundCredits(getAdminServices().db, uid, COSTS.flash, 'flash');
       } catch (_) {}
-    }
-    /* ✅ v10.17 (revue DT — cohérence crédits) : un crédit « chat » débité
-       (réserve dédiée aiCreditsChat après quota du jour épuisé) puis suivi
-       d'une ÉCHEC IA est recrédité — même règle que les flash cards juste
-       au-dessus : le message de secours local ne remplace pas la réponse IA
-       payée. L'élève ne perd jamais une requête payée à cause d'une panne. */
-    if (reservation?.creditMode) {
-      try {
-        /* ✅ v10.18 — remboursement guidé par le reçu (provenance exacte,
-           idempotent) : la poche « chat » ou la réserve globale selon le
-           débit réel de CETTE consommation. */
-        await refundCredits(getAdminServices().db, uid, COSTS.chat, 'chat', { receipt: reservation.creditReceipt });
-        reservation.creditMode = false;
-        console.log('[ARV] crédit « chat » remboursé après échec IA');
-      } catch (e) {
-        console.warn('[ARV] remboursement crédit chat échoué (non bloquant):', e.message);
-      }
     }
 
     // Fallback local

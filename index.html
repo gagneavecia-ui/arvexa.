@@ -13,7 +13,6 @@
   <meta name="theme-color" content="#0A0A0A">
 <script>(function(){try{if(localStorage.getItem('arvexa-theme')==='light')document.documentElement.setAttribute('data-theme','light')}catch(e){}})();</script>
 <script src="theme.js"></script>
-<script src="arvexa-sound.js" defer></script><!-- v10.18 moteur sonore centralise (Silent Luxury) -->
   <script src="arvexa-spa.js"></script><!-- ✅ v8.77a — navigation SPA sans chargement --><script src="arvexa-loading-cap.js" defer></script><script src="arvexa-loader.js" defer></script><script>/* ✅ v8.67a — retours de session : l'écran de chargement de l'accueil ne se montre JAMAIS (premier chargement uniquement, demande du propriétaire). Marque posée AVANT la 1ʳᵉ peinture. */try{if(sessionStorage.getItem('arvexa_splash_seen')==='1')document.documentElement.classList.add('arv-return')}catch(e){}</script><script src="arvexa-soon.js" defer></script><script src="arvexa-i18n.js" defer></script><script src="arvexa-menu.js" defer></script><!-- ⚡ v8.60a — menu instantané, n'attend jamais Firebase -->
 <script>
 /* ✅ v10.5 — arvexa-sync.js injecté directement dans la page (fichier supprimé, demande du propriétaire) */
@@ -4689,10 +4688,30 @@ API : window.ArvexaProgress.{notifyChange, chapterTotal, subjectTotals, getStats
     document.body.style.overflow = '';
   }
 
-  /* ✅ v10.18 — SILENT LUXURY : le mini moteur d'avis (__arvxAvisSnd) est
-   MIGRÉ vers le moteur centralisé arvexa-sound.js (une seule instance
-   pour tout le site). Les retours utiles sont conservés : avis envoyé →
-   successSignature · échec → softAlert. */
+  /* ✅ v10.15 — mini moteur de sons pour la confirmation d'avis (Web Audio
+     inline, zéro fichier) : carillon de succès, douce note d'erreur. */
+  window.__arvxAvisSnd = function (name) {
+    try {
+      if (localStorage.getItem('arvexa_sounds') === 'off') return;
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      const c = __arvxAvisSnd._ctx || (__arvxAvisSnd._ctx = new AC());
+      if (c.state === 'suspended') { try { c.resume(); } catch (e) {} }
+      const tone = (freq, dur, type, vol, delay) => {
+        const t0 = c.currentTime + (delay || 0);
+        const o = c.createOscillator(); const g = c.createGain();
+        o.type = type || 'sine'; o.frequency.setValueAtTime(freq, t0);
+        g.gain.setValueAtTime(0.0001, t0);
+        g.gain.exponentialRampToValueAtTime(vol || 0.07, t0 + 0.02);
+        g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+        o.connect(g); g.connect(c.destination);
+        o.start(t0); o.stop(t0 + dur + 0.05);
+      };
+      if (name === 'success') [587.33, 698.46, 880, 1174.66].forEach((f, i) => tone(f, 0.30, 'sine', 0.055, i * 0.11));
+      else if (name === 'err') { tone(220, 0.2, 'sine', 0.07); tone(183, 0.24, 'sine', 0.06, 0.14); }
+    } catch (e) {}
+  };
+
   async function submitAvis() {
     if (isSubmittingAvis) return;
     if (currentRating < 1 || avisMessage.value.trim().length < 10) return;
@@ -4734,7 +4753,8 @@ API : window.ArvexaProgress.{notifyChange, chapterTotal, subjectTotals, getStats
          ont vraiment besoin d'un son) : l'avis part sur le téléphone du
          propriétaire → carillon doux. Moteur identique aux autres pages. */
       try {
-        if (window.ARVEXA_SND) ARVEXA_SND.play('successSignature'); /* ✅ v10.18 — moteur commun */
+        if (window.ARVX_SND) ARVX_SND.play('success');
+        else if (window.__arvxAvisSnd) window.__arvxAvisSnd('success');
       } catch (e) {}
       showToast(
         telegramSent ? 'Avis envoyé.' : 'Avis enregistré. Notification Telegram différée.',
@@ -4751,7 +4771,7 @@ API : window.ArvexaProgress.{notifyChange, chapterTotal, subjectTotals, getStats
     } catch (error) {
       console.error('Erreur envoi avis:', error);
       /* ✅ v10.15 — son doux d'échec d'envoi */
-      try { if (window.ARVEXA_SND) ARVEXA_SND.play('softAlert'); /* ✅ v10.18 — moteur commun */ } catch (e) {}
+      try { if (window.__arvxAvisSnd) window.__arvxAvisSnd('err'); } catch (e) {}
       showToast('Impossible d\'envoyer ton avis. Réessaie.', 'error');
     } finally {
       isSubmittingAvis = false;

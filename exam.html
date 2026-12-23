@@ -12,7 +12,6 @@
   <meta name="description" content="ARVEXA School — Épreuves : examens blancs et entraînements tirés de ton cours, notés sur 20 avec la correction complète.">
 <script>(function(){try{if(localStorage.getItem('arvexa-theme')==='light')document.documentElement.setAttribute('data-theme','light')}catch(e){}})();</script>
 <script src="theme.js"></script>
-<script src="arvexa-sound.js" defer></script><!-- v10.18 moteur sonore centralise (Silent Luxury) -->
 <script src="arvexa-spa.js"></script><!-- ✅ v8.77a — navigation SPA sans chargement --><script src="arvexa-loading-cap.js" defer></script><script src="arvexa-loader.js" defer></script><script src="wake-lock.js"></script><script src="arvexa-sidebar.js" defer></script><!-- ✅ v8.62a — menu latéral unifié --><script src="arvexa-i18n.js" defer></script>
 <script src="arvexa-classes.js" defer></script><!-- ✅ v8.85 — libellé de classe de l'élève pour le niveau de l'épreuve -->
 <script>
@@ -309,13 +308,58 @@
     endpoint: '/api/arv?kit=1',
   };
 
-  /* ✅ v10.18 — SILENT LUXURY : le moteur sonore inline est MIGRÉ vers le
-     moteur centralisé arvexa-sound.js (une seule instance pour toutes les
-     pages, fichiers originaux + repli Web Audio, volume 60 %, priorités).
-     Catalogue : épreuve générée / correction prête → successSignature ·
-     photo transcrite → glassConfirm · erreur → softAlert · démarrage
-     génération → processingPulse · échéances → timeAlert (+ variante
-     « fin du temps » distincte) · chronomètre démarré → SILENCE (DA). */
+  /* ✅ v10.9 — SONS DISCRETS ARVEXA (moteur Web Audio inline, identique à la
+     page Résumé) : épreuve prête → 'chime' · correction prête → 'chime'
+     photo transcrite → 'ding' · photo illisible / erreur → 'err' */
+  window.ARVX_SND = (function () {
+    let ctx = null;
+    let unlocked = false;
+    function ensure() {
+      if (!ctx) {
+        try { ctx = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { return null; }
+      }
+      if (ctx && ctx.state === 'suspended') { try { ctx.resume(); } catch (e) {} }
+      return ctx;
+    }
+    ['pointerdown', 'touchstart', 'keydown'].forEach((ev) => {
+      window.addEventListener(ev, () => { ensure(); unlocked = true; }, { once: true, passive: true });
+    });
+    function tone(freq, dur, type, vol, delay, slide) {
+      const c = ensure(); if (!c) return;
+      const t0 = c.currentTime + (delay || 0);
+      const o = c.createOscillator(); const g = c.createGain();
+      o.type = type || 'sine';
+      o.frequency.setValueAtTime(freq, t0);
+      if (slide) o.frequency.exponentialRampToValueAtTime(slide, t0 + dur);
+      g.gain.setValueAtTime(0.0001, t0);
+      g.gain.exponentialRampToValueAtTime(vol || 0.10, t0 + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+      o.connect(g); g.connect(c.destination);
+      o.start(t0); o.stop(t0 + dur + 0.05);
+    }
+    const SOUNDS = {
+      ding:  () => { tone(880, 0.16, 'sine', 0.085); tone(1318, 0.20, 'sine', 0.065, 0.09); },
+      chime: () => { [523.25, 659.25, 783.99, 1046.5].forEach((f, i) => tone(f, 0.30, 'sine', 0.075, i * 0.11)); },
+      pop:   () => tone(320, 0.09, 'triangle', 0.11, 0, 170),
+      tick:  () => tone(1050, 0.05, 'sine', 0.04),
+      err:   () => { tone(220, 0.22, 'sine', 0.09); tone(183, 0.26, 'sine', 0.08, 0.15); },
+      click: () => tone(660, 0.05, 'sine', 0.045),
+      /* ✅ v10.10 — minuteur sonore doux : début d'épreuve, jalons, temps écoulé */
+      start:  () => { tone(392, 0.10, 'sine', 0.055); tone(523.25, 0.16, 'sine', 0.055, 0.09); },
+      warn:   () => { tone(660, 0.09, 'sine', 0.05); tone(660, 0.09, 'sine', 0.05, 0.16); },
+      timeup: () => { tone(440, 0.45, 'sine', 0.07, 0, 330); tone(220, 0.55, 'triangle', 0.05, 0.18); }
+    };
+    return {
+      play(name) {
+        try {
+          if (localStorage.getItem('arvexa_sounds') === 'off') return;
+          if (!ctx && !unlocked) return;
+          if (SOUNDS[name]) SOUNDS[name]();
+        } catch (e) {}
+      },
+      set(on) { try { localStorage.setItem('arvexa_sounds', on ? 'on' : 'off'); } catch (e) {} }
+    };
+  })();
 })();
 
 </script><!-- ✅ réponse par photo (transcription) -->
@@ -1676,7 +1720,7 @@ async function generateExam() {
   closePrepModal(); /* ✅ v9.6 — la feuille se ferme dès que la génération démarre */
   showView('view-gen');
   resetGen();
-  try { if (window.ARVEXA_SND) ARVEXA_SND.play('processingPulse'); } catch (e) {} /* ✅ v10.18 — début de génération */
+  try { if (window.ARVX_SND) ARVX_SND.play('start'); } catch (e) {} /* ✅ v10.10 — son doux : génération lancée */
   const t0 = Date.now();
   const estTotal = 45000;
 
@@ -1740,7 +1784,7 @@ async function generateExam() {
     if (!res.ok || !pl || !pl.exam) {
       clearInterval(tick); clearTimeout(stepTimer);
       toast((pl && pl.error) ? String(pl.error).split('.')[0] : 'Génération interrompue — réessaie.', 'error');
-      try { if (window.ARVEXA_SND) ARVEXA_SND.play('softAlert'); } catch (e) {}
+      try { if (window.ARVX_SND) ARVX_SND.play('err'); } catch (e) {}
       showView('view-prep');
       return;
     }
@@ -1750,7 +1794,7 @@ async function generateExam() {
     const progEnd = $('genProgTxt'); if (progEnd) progEnd.textContent = 'Ton épreuve est prête !';
     for (let i = 1; i <= 4; i++) { $('gStep' + i).classList.remove('active'); $('gStep' + i).classList.add('done'); }
     /* ✅ v10.9 — carillon discret : l'épreuve est prête */
-    try { if (window.ARVEXA_SND) ARVEXA_SND.play('successSignature'); } catch (e) {}
+    try { if (window.ARVX_SND) ARVX_SND.play('chime'); } catch (e) {}
     await sleep(500);
 
     state.exam = pl.exam;
@@ -1996,13 +2040,13 @@ function photoRow(key, kind) {
               : ((lastErr && lastErr.code) ? ARVX_AI.errMessage(lastErr.code) : 'Transcription impossible — écris ta réponse.');
             st.textContent = msg;
             /* ✅ v10.9 — son doux : photo non lue */
-            try { if (window.ARVEXA_SND) ARVEXA_SND.play('softAlert'); } catch (e) {}
+            try { if (window.ARVX_SND) ARVX_SND.play('err'); } catch (e) {}
             return;
           }
           const isNum = !!row.parentElement.querySelector('.answer-num');
           if (isNum) {
             const nums = txt.match(/-?\d+(?:[.,]\d+)?/g);
-            if (!nums) { st.textContent = 'Aucun nombre trouvé dans la photo — saisis ta réponse.'; try { if (window.ARVEXA_SND) ARVEXA_SND.play('softAlert'); } catch (e) {} return; }
+            if (!nums) { st.textContent = 'Aucun nombre trouvé dans la photo — saisis ta réponse.'; try { if (window.ARVX_SND) ARVX_SND.play('err'); } catch (e) {} return; }
             const val = nums[nums.length - 1].replace(',', '.');
             state.answers[key] = val;
             const numIn = row.parentElement.querySelector('.answer-num');
@@ -2010,7 +2054,7 @@ function photoRow(key, kind) {
             st.textContent = 'Nombre transcrit ✓ (' + val + ')';
             toast('Le nombre lu sur ta photo a été mis dans la réponse.', 'success');
             /* ✅ v10.9 — son discret : la photo a bien été lue */
-            try { if (window.ARVEXA_SND) ARVEXA_SND.play('glassConfirm'); } catch (e) {}
+            try { if (window.ARVX_SND) ARVX_SND.play('ding'); } catch (e) {}
           } else {
             const existing = String(state.answers[key] || '');
             state.answers[key] = (existing && existing.indexOf('[Photo] ') !== 0 ? existing + '\n\n' : '') + '[Photo] ' + txt;
@@ -2019,7 +2063,7 @@ function photoRow(key, kind) {
             st.textContent = 'Transcrite ✓';
             toast('Ta photo a été transcrite dans la réponse.', 'success');
             /* ✅ v10.9 — son discret : la photo a bien été lue */
-            try { if (window.ARVEXA_SND) ARVEXA_SND.play('glassConfirm'); } catch (e) {}
+            try { if (window.ARVX_SND) ARVX_SND.play('ding'); } catch (e) {}
           }
           debouncedSave(); updateExamProgress();
         } catch (e) {
@@ -2053,7 +2097,7 @@ function updateExamProgress() {
 /* ═══ CHRONO ═══ */
 function startTimer() {
   clearInterval(state.timerId);
-  /* ✅ v10.18 — chronomètre démarré : SILENCE (DA Silent Luxury) ; les échéances restent sonorisées via timeAlert */
+  try { if (window.ARVX_SND) ARVX_SND.play('start'); } catch (e) {} /* ✅ v10.10 — l'épreuve commence */
 
   const chip = $('examModeTxt');
   if (!state.timedMode) { chip.textContent = 'Examen — sans limite de temps'; return; }
@@ -2064,10 +2108,10 @@ function startTimer() {
     chip.parentElement.style.color = state.remaining < 300 ? 'var(--danger-light)' : '';
     /* ✅ v10.10 — minuteur sonore doux : jalons 10 min / 5 min / 1 min / 30 s / 10 s */
     if (state.remaining === 600 || state.remaining === 300 || state.remaining === 60 || state.remaining === 30 || state.remaining === 10) {
-      try { if (window.ARVEXA_SND) ARVEXA_SND.play('timeAlert'); } catch (e) {} /* ✅ v10.18 — échéance */
+      try { if (window.ARVX_SND) ARVX_SND.play('warn'); } catch (e) {}
     }
     if (state.remaining <= 0) {
-      try { if (window.ARVEXA_SND) ARVEXA_SND.play('timeAlertEnd'); } catch (e) {} /* ✅ v10.18 — fin du temps : distinct, doux */
+      try { if (window.ARVX_SND) ARVX_SND.play('timeup'); } catch (e) {} /* ✅ v10.10 — gong doux temps écoulé */
       clearInterval(state.timerId); toast('Temps écoulé — ta copie part à la correction.', 'info'); submitExam(true);
     }
   }, 1000);
@@ -2251,7 +2295,7 @@ async function submitExam(auto) {
     state.corrected = true;
     renderCorrection(pl.result);
     /* ✅ v10.9 — carillon discret : la correction détaillée est prête */
-    try { if (window.ARVEXA_SND) ARVEXA_SND.play('successSignature'); } catch (e) {}
+    try { if (window.ARVX_SND) ARVX_SND.play('chime'); } catch (e) {}
     /* ✅ v9.6 — une épreuve TRAVAILLÉE = la série 🔥 flambe (comme le
        quotidien et la lecture de cours) */
     try { if (window.ARVEXA_STREAK && ARVEXA_STREAK.mark) ARVEXA_STREAK.mark('test'); } catch (e) {}

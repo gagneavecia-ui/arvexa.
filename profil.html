@@ -13,7 +13,6 @@
   <meta name="theme-color" content="#0A0A0A">
 <script>(function(){try{if(localStorage.getItem('arvexa-theme')==='light')document.documentElement.setAttribute('data-theme','light')}catch(e){}})();</script>
 <script src="theme.js"></script>
-<script src="arvexa-sound.js" defer></script><!-- v10.18 moteur sonore centralise (Silent Luxury) -->
   <script src="arvexa-spa.js"></script><!-- ✅ v8.77a — navigation SPA sans chargement --><script src="arvexa-loading-cap.js" defer></script><script src="arvexa-loader.js" defer></script><script src="arvexa-soon.js" defer></script><script src="arvexa-classes.js" defer></script><script src="arvexa-i18n.js" defer></script><script src="arvexa-menu.js" defer></script><!-- ⚡ v8.60a — menu instantané, n'attend jamais Firebase -->
   <meta name="description" content="ARVEXA School - Mon profil">
   <link rel="manifest" href="manifest.json">
@@ -853,18 +852,6 @@
     .theme-row.active .theme-knob {
       transform: translateX(22px);
       background: var(--accent-bright);
-    }
-
-    /* ✅ v10.18 — SONS : espacement des rangées du réglage + curseur de volume
-       (même langage visuel que les rangées Apparence / Langue) */
-    #soundSection .theme-row + .theme-row { margin-top: 10px; }
-    #soundVolume {
-      width: 100%; margin-top: 8px; height: 22px;
-      accent-color: var(--accent); background: transparent; cursor: pointer;
-    }
-    .sound-volume-val {
-      flex-shrink: 0; min-width: 44px; text-align: right;
-      font-size: 13px; font-weight: 600; color: var(--text-dim);
     }
 
     /* ============================================================
@@ -1882,68 +1869,6 @@
               </div>
             </div>
           </div>
-          <!-- 🔔 SONS (✅ v10.18 — SILENT LUXURY) : réglage du moteur centralisé
-               arvexa-sound.js. Clé historique « arvexa_sounds » conservée ;
-               volume initial 60 % mémorisé ; sons de navigation désactivés
-               par défaut. Design : mêmes rangées que Apparence / Langue. -->
-          <div class="appearance-section" id="soundSection">
-            <div class="theme-row" id="soundToggleRow" role="switch" aria-checked="true" tabindex="0" aria-label="Activer les sons">
-              <div class="theme-icon" id="soundIcon">🔔</div>
-              <div class="theme-texts">
-                <span class="theme-label">Sons</span>
-                <span class="theme-desc">Retours sonores discrets ARVEXA</span>
-              </div>
-              <div class="theme-switch"><div class="theme-knob"></div></div>
-            </div>
-            <div class="theme-row sound-volume-row" id="soundVolumeRow" role="group" aria-label="Volume des sons">
-              <div class="theme-icon">🔉</div>
-              <div class="theme-texts">
-                <span class="theme-label">Volume</span>
-                <input type="range" id="soundVolume" min="0" max="100" step="5" value="60" aria-label="Volume des sons (de 0 à 100 pour cent)">
-              </div>
-              <span class="sound-volume-val" id="soundVolumeVal">60 %</span>
-            </div>
-            <div class="theme-row" id="soundNavRow" role="switch" aria-checked="false" tabindex="0" aria-label="Activer les sons de navigation">
-              <div class="theme-icon">🧭</div>
-              <div class="theme-texts">
-                <span class="theme-label">Sons de navigation</span>
-                <span class="theme-desc">Chuchotis discret pendant la révision — désactivé par défaut</span>
-              </div>
-              <div class="theme-switch"><div class="theme-knob"></div></div>
-            </div>
-          </div>
-
-          <!-- 🔔 SONS (✅ v10.18 — SILENT LUXURY) : réglage du moteur centralisé
-               arvexa-sound.js. Clé historique « arvexa_sounds » conservée ;
-               volume initial 60 % mémorisé ; sons de navigation désactivés
-               par défaut. Design : mêmes rangées que Apparence / Langue. -->
-          <div class="appearance-section" id="soundSection">
-            <div class="theme-row" id="soundToggleRow" role="switch" aria-checked="true" tabindex="0" aria-label="Activer les sons">
-              <div class="theme-icon" id="soundIcon">🔔</div>
-              <div class="theme-texts">
-                <span class="theme-label">Sons</span>
-                <span class="theme-desc">Retours sonores discrets ARVEXA</span>
-              </div>
-              <div class="theme-switch"><div class="theme-knob"></div></div>
-            </div>
-            <div class="theme-row sound-volume-row" id="soundVolumeRow" role="group" aria-label="Volume des sons">
-              <div class="theme-icon">🔉</div>
-              <div class="theme-texts">
-                <span class="theme-label">Volume</span>
-                <input type="range" id="soundVolume" min="0" max="100" step="5" value="60" aria-label="Volume des sons (de 0 à 100 pour cent)">
-              </div>
-              <span class="sound-volume-val" id="soundVolumeVal">60 %</span>
-            </div>
-            <div class="theme-row" id="soundNavRow" role="switch" aria-checked="false" tabindex="0" aria-label="Activer les sons de navigation">
-              <div class="theme-icon">🧭</div>
-              <div class="theme-texts">
-                <span class="theme-label">Sons de navigation</span>
-                <span class="theme-desc">Chuchotis discret pendant la révision — désactivé par défaut</span>
-              </div>
-              <div class="theme-switch"><div class="theme-knob"></div></div>
-            </div>
-          </div>
-
           <!-- ACTIONS -->
 <div class="profile-actions">
   <a href="abonnement.html" class="btn-profile primary" id="premiumBtn">
@@ -3142,70 +3067,6 @@
     window.addEventListener('arvexa-langchange', sync);
     sync();
   })();
-  // ================================================================
-  // SONS — ✅ v10.18 (SILENT LUXURY) : bascule globale, volume,
-  // sons de navigation (moteur centralisé arvexa-sound.js ; clé
-  // historique « arvexa_sounds » préservée, défaut = ON, volume 60 %).
-  // ================================================================
-  (function () {
-    function initSoundSettings() {
-      var row = document.getElementById('soundToggleRow');
-      var volInput = document.getElementById('soundVolume');
-      var volVal = document.getElementById('soundVolumeVal');
-      var navRow = document.getElementById('soundNavRow');
-      var icon = document.getElementById('soundIcon');
-      if (!row || !navRow || !window.ARVEXA_SND) return;
-
-      function sync() {
-        var on = window.ARVEXA_SND.isEnabled();
-        row.classList.toggle('active', on);
-        row.setAttribute('aria-checked', on ? 'true' : 'false');
-        row.setAttribute('aria-label', on ? 'Désactiver les sons' : 'Activer les sons');
-        if (icon) icon.textContent = on ? '🔔' : '🔇';
-        var nav = window.ARVEXA_SND.navWhisperEnabled();
-        navRow.classList.toggle('active', nav);
-        navRow.setAttribute('aria-checked', nav ? 'true' : 'false');
-        var v = window.ARVEXA_SND.getVolume();
-        if (volInput) volInput.value = String(v);
-        if (volVal) volVal.textContent = v + ' %';
-      }
-
-      /* activation : un softClick sert d'aperçu immédiat ; désactivation : silence */
-      row.addEventListener('click', function () {
-        var next = !window.ARVEXA_SND.isEnabled();
-        window.ARVEXA_SND.setEnabled(next);
-        if (next) { try { window.ARVEXA_SND.unlock(); window.ARVEXA_SND.play('softClick'); } catch (e) {} }
-      });
-      row.addEventListener('keydown', function (e) {
-        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); row.click(); }
-      });
-
-      /* volume : appliqué au fil du glissement, aperçu glassConfirm à la relâche */
-      if (volInput) {
-        volInput.addEventListener('input', function () { window.ARVEXA_SND.setVolume(volInput.value); });
-        volInput.addEventListener('change', function () {
-          try { window.ARVEXA_SND.unlock(); window.ARVEXA_SND.play('glassConfirm'); } catch (e) {}
-        });
-      }
-
-      /* sons de navigation : OFF par défaut — l'activation joue l'aperçu */
-      navRow.addEventListener('click', function () {
-        var next = !window.ARVEXA_SND.navWhisperEnabled();
-        window.ARVEXA_SND.setNavWhisper(next);
-        if (next) { try { window.ARVEXA_SND.unlock(); window.ARVEXA_SND.play('navigationWhisper'); } catch (e) {} }
-      });
-      navRow.addEventListener('keydown', function (e) {
-        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); navRow.click(); }
-      });
-
-      window.addEventListener('arvexa-soundchange', sync);
-      sync();
-    }
-    /* arvexa-sound.js est chargé en defer → init après DOMContentLoaded */
-    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', initSoundSettings);
-    else initSoundSettings();
-  })();
-
   console.log('🚀 ARVEXA — Profil (version nettoyée)');
   </script>
 <script src="arvexa-streak.js" defer></script>

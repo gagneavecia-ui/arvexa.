@@ -46,9 +46,9 @@
 //     rechargement silencieux géré par register-sw.js.
 // ================================================================
 
-let SW_VERSION = 'arvexa-fast-v10.18'; /* ✅ v10.18 — moteur sonore centralisé arvexa-sound.js ajouté aux essentiels */
+let SW_VERSION = 'arvexa-fast-v10.15';
 
-const PRECACHE = 'arvexa-precache-v10.18';
+const PRECACHE = 'arvexa-precache-v10.14';
 
 /* Fichiers essentiels précachés à l'installation (petits, rapides) */
 const CORE_ASSETS = [
@@ -77,8 +77,7 @@ const CORE_ASSETS = [
   'arvexa-extract-tracker.js',
   'arvexa-paywall.js',
   'arvexa-sync.js',   /* ✅ v10.14 — sync Firebase progressions (page Résumé = draft) */
-  'arvx-ai.js',       /* ✅ v10.14 — kit IA ARVX (OCR PDF/photos du Résumé = draft) */
-  'arvexa-sound.js'   /* ✅ v10.18 — moteur sonore centralisé (Silent Luxury) */
+  'arvx-ai.js'        /* ✅ v10.14 — kit IA ARVX (OCR PDF/photos du Résumé = draft) */
 ];
 
 /* ✅ v10.1 — LES PAGES A→Z : chaque page du site est précachée à

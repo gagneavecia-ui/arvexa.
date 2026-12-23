@@ -84,7 +84,7 @@ function examStaleSet(uid, exams) {
 // ⚡ v1.1 — CRÉDITS IA (packs Marketplace) : au-delà des 2 épreuves gratuites du
 // jour, chaque épreuve complète (génération + correction incluse) coûte 1
 // requête (v8.73a), débitée en transaction serveur.
-const { COSTS, consumeCredits, refundCredits } = require('./_credits');
+const { COSTS, consumeCredits } = require('./_credits');
 
 // ✅ v8.65a — TESTÉ EN DIRECT le 26/11/2026 : les relais :free d'OpenRouter
 // renvoient un CONTENT VIDE dès que max_tokens dépasse ~4000 (cap upstream
@@ -213,25 +213,10 @@ function rateLimited(ip, maxRequests, group) {
   return recent.length > limit;
 }
 
-// ✅ v10.16 — GARDE DE RÉPONSE UNIQUE (audit P1 — même mécanisme que
-// api/progress.js) : toute écriture vérifie headersSent/writableEnded AVANT
-// d'écrire ; après le 503 du garde-fou, aucun catch ne peut provoquer
-// « ERR_HTTP_HEADERS_SENT ».
-function responseAlreadySent(response) {
-  try {
-    return !response || response.headersSent || response.writableEnded;
-  } catch (e) { return true; }
-}
-
 function jsonError(response, status, error, code) {
-  if (responseAlreadySent(response)) {
-    console.warn(`[EXAM] réponse ${status} ignorée — la requête a déjà reçu sa réponse`);
-    return;
-  }
   const payload = { success: false, error };
   if (code) payload.code = code;
-  try { return response.status(status).json(payload); }
-  catch (e) { console.error('[EXAM] échec d\'écriture de la réponse :', e.message); }
+  return response.status(status).json(payload);
 }
 
 function applyCors(request, response) {
@@ -515,26 +500,6 @@ function getProviders() {
   if (process.env.MISTRAL_API_KEY) {
     providers.push(
       { name: 'Mistral/' + (process.env.MISTRAL_MODEL || 'open-mistral-nemo'), key: process.env.MISTRAL_API_KEY, endpoint: 'https://api.mistral.ai/v1/chat/completions', model: process.env.MISTRAL_MODEL || 'open-mistral-nemo', jsonMode: false, headers: {} }
-    );
-  }
-  /* ✅ v10.16 — KADO + CLOUDFLARE en repli FINAL de la chaîne épreuves
-     (audit P1 — fiabilisation fournisseurs) : la chaîne exam ne couvrait
-     que des modèles :free Gemini/OpenRouter qui saturent ensemble (vagues
-     « réponse vide » + free-models-per-day constatées). Les deux premiers
-     fournisseurs de la chaîne résumé (clés du propriétaire, gros quota,
-     1,5-6 s sondés) deviennent le filet de sécurité — MÊMES identifiants
-     de modèles que api/progress.js / api/arv.js (rien d'inventé), aucune
-     dépendance payante supplémentaire. Les fournisseurs gratuits restent
-     EN PREMIER : Kado n'est sollicité que si toute la chaîne gratuite a
-     échoué. */
-  if (process.env.KADO_API_KEY) {
-    providers.push(
-      { name: 'Kado', key: process.env.KADO_API_KEY, endpoint: 'https://api.kado.so/v1/chat/completions', model: process.env.KADO_MODEL || 'kado', jsonMode: true, headers: {}, extraBody: { safety_identifier: 'arvexa-school' } }
-    );
-  }
-  if (process.env.CLOUDFLARE_API_KEY && process.env.CLOUDFLARE_ACCOUNT_ID) {
-    providers.push(
-      { name: 'Cloudflare', key: process.env.CLOUDFLARE_API_KEY, endpoint: 'https://api.cloudflare.com/client/v4/accounts/' + process.env.CLOUDFLARE_ACCOUNT_ID + '/ai/v1/chat/completions', model: process.env.CLOUDFLARE_MODEL || '@cf/meta/llama-3.3-70b-instruct-fp8-fast', jsonMode: true, headers: {}, fallbackModels: ['@cf/qwen/qwen3.8-27b', '@cf/mistralai/mistral-small-3.1-24b-instruct'] }
     );
   }
   return providers;
@@ -3649,11 +3614,6 @@ async function examHandler(request, response) {
           if (creditResult.allowed) {
             creditUsed = true;
             creditRemaining = creditResult.remaining;
-            /* ✅ v10.18 — reçu de consommation épreuve : les deux sites de
-               remboursement (succès tardif après le 503 / échec de génération)
-               restituent chaque unité dans SA poche d'origine (poche « exam »
-               ou réserve globale héritée), idempotents. */
-            reservation.creditReceipt = creditResult.receipt || null;
           }
         } catch (creditError) {
           console.error('[EXAM] credits error:', creditError.message);
@@ -3719,23 +3679,6 @@ async function examHandler(request, response) {
       exam.fromNotebook = Boolean(notebookContext);
       exam.notebookSectionsCount = notebookContext?.sectionsCount || 0;
 
-      // ✅ v10.17 (revue DT — cohérence crédits) — SUCCÈS TARDIF APRÈS LE 503 :
-      // si la réponse a DÉJÀ été envoyée (garde-fou 55 s parti), l'écriture qui
-      // suit sera absorbée par l'enveloppe — l'élève ne verra JAMAIS cette
-      // épreuve. Il ne doit pas la payer : le crédit « exam » est remboursé.
-      // (écrit avant le 200 : si responseAlreadySent est faux, la réponse part
-      // normalement et le crédit reste débité — l'épreuve est bien livrée.)
-      if (reservation.creditMode && responseAlreadySent(response)) {
-        try {
-          /* ✅ v10.18 — remboursement guidé par le reçu (provenance exacte,
-             idempotent). */
-          await refundCredits(getAdminServices().db, verifiedUser.uid, COSTS.exam, 'exam', { receipt: reservation.creditReceipt || null });
-          reservation.creditMode = false;
-          console.log('[EXAM] crédit « épreuve » remboursé — épreuve générée trop tard (503 déjà parti)');
-        } catch (e) {
-          console.warn('[EXAM] remboursement crédit échoué (non bloquant):', e.message);
-        }
-      }
       return response.status(200).json({
         success: true,
         exam,
@@ -3750,30 +3693,11 @@ async function examHandler(request, response) {
         try { await releaseFreeGeneration(verifiedUser.uid, reservation.usageDate); } catch (_) {}
       }
 
-      /* ✅ v10.17 (revue DT — cohérence crédits) : REMBOURSEMENT APRÈS ÉCHEC.
-         Le crédit « exam » débité doit être recrédité sur tous les chemins où
-         AUCUNE épreuve n'est livrée (même règle que les flash cards v8.77a et
-         le planificateur). Le chemin « pool » sert une épreuve → pas de
-         remboursement (le produit a bien été livré). */
-      const refundExamCredit = async () => {
-        if (!reservation?.creditMode) return;
-        try {
-          /* ✅ v10.18 — remboursement guidé par le reçu (provenance exacte,
-             idempotent) : double protection avec le drapeau creditMode. */
-          await refundCredits(getAdminServices().db, verifiedUser.uid, COSTS.exam, 'exam', { receipt: reservation.creditReceipt || null });
-          reservation.creditMode = false;
-          console.log('[EXAM] crédit « épreuve » remboursé après échec de génération');
-        } catch (e) {
-          console.warn('[EXAM] remboursement crédit échoué (non bloquant):', e.message);
-        }
-      };
-
       // ✅ v8.73a — MODE ENTRAÎNEMENT : le pool ne contient PAS le chapitre du
       // cahier de l'élève → un examen pool serait HORS SUJET tout en étant
       // présenté comme « ton entraînement ». On refuse ce mensonge : message
       // clair de re-tentative (le retry interne des relais rend ce cas rare).
       if (body.notebookContext) {
-        await refundExamCredit(); // ✅ v10.17 — aucune épreuve servie → crédit restitué
         return response.status(502).json({
           success: false,
           error: 'La fabrication de ton entraînement a échoué cette fois (relais IA momentanément saturés). Réessaie dans quelques secondes : ton cours est bien lu.',
@@ -3788,7 +3712,6 @@ async function examHandler(request, response) {
         return response.status(200).json({ success: true, exam: pooled, fallback: true, source: 'pool' });
       }
 
-      await refundExamCredit(); // ✅ v10.17 — épreuve « indisponible » ≠ épreuve livrée → crédit restitué
       return response.status(200).json({
         success: true,
         exam: await buildUnavailableExam(body),
@@ -3845,35 +3768,25 @@ async function examHandler(request, response) {
 
 // ═══════════════════════════════════════════════════════════════
 // ✅ v8.87 — GARDE-FOU ANTI-PENDAGE (page Épreuves) : répond un 503 JSON
-// propre si le traitement n'a pas fini avant le plateau Vercel.
-// ✅ v10.16 — DÉLAI 55 s + maxDuration 60 (audit §13) : le dépôt a PROUVÉ
-// en direct (v8.48a) que le plan Vercel plafonne les fonctions à 60 s —
-// l'ancien trio « maxDuration 90 + 503 à 82 s » ne pouvait jamais tirer :
-// la plateforme tuait la fonction à 60 s AVANT que le 503 ne parte.
-// Même marge que progress.js : 503 interne à 55 s, plateforme à 60 s.
+// propre si le traitement n'a pas fini en 82 s (maxDuration 90).
 // ═══════════════════════════════════════════════════════════════
 function armExamDeadline(response) {
   let done = false;
   const t = setTimeout(() => {
     done = true;
     try {
-      if (!responseAlreadySent(response)) {
-        /* ✅ v10.17 (revue DT) — l'écriture du garde passe par l'enveloppe
-           installée par le handler : le drapeau __deadline503 l'identifie
-           comme LÉGITIME (statut + corps doivent partir tels quels), puis
-           le drapeau est retiré — toute écriture ULTÉRIEURE est absorbée. */
-        response.__deadline503 = true;
-        try {
-          response.status(503).json({
-            success: false,
-            error: "Le service est très sollicité à cette heure. Réessaie dans quelques instants.",
-            code: 'DEADLINE_EXCEEDED',
-            retryAfter: 30
-          });
-        } finally { delete response.__deadline503; }
+      if (!response.headersSent) {
+        response.status(503).json({
+          success: false,
+          error: "Le service est très sollicité à cette heure. Réessaie dans quelques instants.",
+          code: 'DEADLINE_EXCEEDED',
+          retryAfter: 30
+        });
+      } else {
+        try { response.end(); } catch (e) {}
       }
     } catch (e) { /* déjà terminé */ }
-  }, Number(process.env.ARVEXA_DEADLINE_MS) || 55000);
+  }, 82000);
   t.unref && t.unref();
   return () => { if (!done) { done = true; clearTimeout(t); } };
 }
@@ -3886,48 +3799,6 @@ function isFirestoreQuotaErrorExam(err) {
 }
 
 module.exports = async function handler(request, response) {
-  /* ✅ v10.16 — ENVELOPPE DE RÉPONSE UNIQUE : examHandler écrit directement
-     des 200/429/502 via response.status(...).json(...). Si le 503 du garde-fou
-     (55 s) est déjà parti, ces écritures tardives devaient normalement lever
-     ERR_HTTP_HEADERS_SENT.
-     ✅ v10.17 (revue DT) — CORRECTION DU TROU DANS L'ENVELOPPE : .json() est
-     désormais ENVELOPPÉ AUSSI. L'ancienne version n'enveloppait que .status() :
-     une écriture tardive « response.status(200).json(...) » était absorbée sur
-     le statut… puis le .json() enchaîné levait ERR_HTTP_HEADERS_SENT (attrapé
-     par le catch externe, mais bruyant et non garanti). Désormais statut ET
-     corps d'une écriture tardive sont absorbés silencieusement ; le drapeau
-     __deadline503 (posé le temps de l'écriture du garde) laisse passer SEULE
-     la réponse légitime du 503. */
-  let sent = false;
-  const origStatus = response.status.bind(response);
-  const origJson = response.json.bind(response);
-  const origEnd = response.end.bind(response);
-  const lateWrite = (what) => console.warn(
-    `[EXAM] écriture tardive ignorée (${what}) — la requête a déjà reçu sa réponse`
-  );
-  /* Sémantique : `sent` ne devient vrai qu'à l'écriture effective du CORPS
-     (json) ou de la fin (end) — exactement comme headersSent côté Node réel.
-     status() seul ne clôt rien : le pattern légitime status(200).json(body)
-     doit passer INTACT ; c'est l'enchaînement complet qui constitue la réponse. */
-  response.status = (code) => {
-    if (response.__deadline503) return origStatus(code);
-    if (sent || responseAlreadySent(response)) {
-      lateWrite(`HTTP ${code}`);
-      return response;
-    }
-    return origStatus(code);
-  };
-  response.json = (payload) => {
-    if (response.__deadline503) { sent = true; return origJson(payload); }
-    if (sent || responseAlreadySent(response)) {
-      lateWrite('corps JSON');
-      return response;
-    }
-    sent = true;
-    return origJson(payload);
-  };
-  response.end = (...a) => { sent = true; return origEnd(...a); };
-
   const disarm = armExamDeadline(response);
   try {
     return await examHandler(request, response);
@@ -3944,16 +3815,10 @@ module.exports = async function handler(request, response) {
 };
 
 // ✅ Config assignée APRÈS module.exports — visible par Vercel AU BUILD (pas seulement au runtime).
-// ✅ v10.16 — 60 s = plafond RÉEL du plan (découverte v8.48a) : le 90 était
-// tronqué à 60 par la plateforme et le 503 interne (82 s) ne partait jamais.
-module.exports.config = { maxDuration: 60 };
+module.exports.config = { maxDuration: 90 };
 
 // ✅ v5.0 — exports internes (tests automatisés uniquement ; inutilisés par Vercel).
-// ✅ v10.17 (revue DT) — armExamDeadline exporté : les tests déclenchent le
-// délai RÉEL (ARVEXA_DEADLINE_MS réduit en environnement de test uniquement)
-// et vérifient le désarmement du timer.
 module.exports._internal = {
-  armExamDeadline,
   subjectCategory,
   CATEGORY_LABELS,
   buildVariationBlock,

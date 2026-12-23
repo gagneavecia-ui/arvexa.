@@ -52,6 +52,13 @@ export function decideNoSessionAction(status, ageMs) {
 let _db = null;
 let _initError = null;
 
+/* ✅ v10.17 (revue DT) — HOOK DE TEST UNIQUEMENT (jamais appelé par Vercel) :
+   permet à tests/verifier-paiement.test.mjs d'injecter un Firestore simulé
+   (tests/fakes/fake-firestore.mjs) afin d'exécuter le rescan et le POST
+   RÉELS sans credentials Firebase ni réseau. Sans injection, le
+   comportement de production est inchangé. */
+export function __setDbForTests(db) { _db = db; _initError = null; }
+
 function ensureFirebase() {
   if (_db) return _db;
   if (_initError) throw _initError;
@@ -251,23 +258,38 @@ export function safeTokenCompare(received, expected) {
   return crypto.timingSafeEqual(a, b);
 }
 
-async function rescanPaiements(req, res) {
-  const cronSecret = (process.env.CRON_SECRET || '').trim();
-  const isProduction = process.env.NODE_ENV === 'production' || process.env.VERCEL_ENV === 'production';
-
-  // ✅ v10.16 — FAIL-CLOSED (audit P1) : sans CRON_SECRET en production, le
-  // rescan ne s'exécute JAMAIS — l'ancien comportement (« si présente, alors
-  // exigée ») laissait la route GET appelable sans authentification quand la
-  // variable manquait de l'environnement.
+/* ✅ v10.17 (revue DT) — DÉCISION PURE D'ACCÈS AU CRON, exportée pour tests.
+   La logique d'authentification du rescan GET est sortie du handler pour être
+   testable DIRECTEMENT (production sans CRON_SECRET → 503, mauvais Bearer →
+   401, bon Bearer → autorisé), ET le handler réel l'utilise : les tests
+   d'intégration sur le handler exercent donc exactement le code de prod.
+   Sémantique IDENTIQUE à v10.16 (fail-closed en production) :
+     - production sans CRON_SECRET  → { ok:false, status:503 } (jamais d'exécution)
+     - CRON_SECRET posé + mauvais  → { ok:false, status:401 } (temps constant)
+     - CRON_SECRET posé + bon      → { ok:true }
+     - hors production sans secret → { ok:true } (compat développement local) */
+export function checkCronAccess(env, authorizationHeader) {
+  const cronSecret = String((env && env.CRON_SECRET) || '').trim();
+  const isProduction = (env && env.NODE_ENV) === 'production' || (env && env.VERCEL_ENV) === 'production';
   if (isProduction && !cronSecret) {
-    console.error('🚫 Rescan refusé : CRON_SECRET absente en production.');
-    return res.status(503).json({ ok: false, error: 'server_config' });
+    return { ok: false, status: 503, reason: 'server_config' };
   }
   if (cronSecret) {
-    const auth = String(req.headers.authorization || '');
-    if (!safeTokenCompare(auth, `Bearer ${cronSecret}`)) {
-      return res.status(401).json({ ok: false, error: 'unauthorized' });
+    if (!safeTokenCompare(String(authorizationHeader || ''), `Bearer ${cronSecret}`)) {
+      return { ok: false, status: 401, reason: 'unauthorized' };
     }
+  }
+  return { ok: true, status: 0, reason: null };
+}
+
+async function rescanPaiements(req, res) {
+  // ✅ v10.17 (revue DT) — la décision d'accès passe par la fonction PURE
+  // checkCronAccess (même sémantique fail-closed v10.16, testable + testée
+  // à la fois en unitaire et via le handler réel).
+  const gate = checkCronAccess(process.env, req.headers.authorization);
+  if (!gate.ok) {
+    if (gate.status === 503) console.error('🚫 Rescan refusé : CRON_SECRET absente en production.');
+    return res.status(gate.status).json({ ok: false, error: gate.reason });
   }
 
   try {

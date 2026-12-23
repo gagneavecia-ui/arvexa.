@@ -1094,7 +1094,22 @@ module.exports = async function handler(request, response) {
     if (reservation?.flashMode && !reservation?.premium) {
       try {
         await refundCredits(getAdminServices().db, uid, COSTS.flash, 'flash');
+        reservation.flashMode = false;
       } catch (_) {}
+    }
+    /* ✅ v10.17 (revue DT — cohérence crédits) : un crédit « chat » débité
+       (réserve dédiée aiCreditsChat après quota du jour épuisé) puis suivi
+       d'une ÉCHEC IA est recrédité — même règle que les flash cards juste
+       au-dessus : le message de secours local ne remplace pas la réponse IA
+       payée. L'élève ne perd jamais une requête payée à cause d'une panne. */
+    if (reservation?.creditMode) {
+      try {
+        await refundCredits(getAdminServices().db, uid, COSTS.chat, 'chat');
+        reservation.creditMode = false;
+        console.log('[ARV] crédit « chat » remboursé après échec IA');
+      } catch (e) {
+        console.warn('[ARV] remboursement crédit chat échoué (non bloquant):', e.message);
+      }
     }
 
     // Fallback local

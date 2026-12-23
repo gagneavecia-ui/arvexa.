@@ -13,6 +13,7 @@
   <meta name="theme-color" content="#0A0A0A">
 <script>(function(){try{if(localStorage.getItem('arvexa-theme')==='light')document.documentElement.setAttribute('data-theme','light')}catch(e){}})();</script>
 <script src="theme.js"></script>
+<script src="arvexa-sound.js" defer></script><!-- v10.18 moteur sonore centralise (Silent Luxury) -->
   <script src="arvexa-spa.js"></script><!-- ✅ v8.77a — navigation SPA sans chargement --><script src="arvexa-loading-cap.js" defer></script><script src="arvexa-loader.js" defer></script><script src="arvexa-sidebar.js" defer></script><script src="arvexa-soon.js" defer></script><script src="arvexa-contact.js"></script><script src="arvexa-i18n.js" defer></script>
   <meta name="description" content="ARVEXA School - Mes Flash Cards : choisis ta matière et ton chapitre, tes cartes sont extraites de TES cours">
   <meta name="apple-mobile-web-app-capable" content="yes">
@@ -488,48 +489,11 @@
    zéro réseau, zéro latence — 100 % fiable) : génération lancée → 'start' ·
    cartes prêtes → 'chime' · erreur → 'err'. Réglage persistant :
    localStorage arvexa_sounds = 'on' | 'off' (défaut : on). */
-window.ARVX_SND = (function () {
-  let ctx = null;
-  let unlocked = false;
-  function ensure() {
-    if (!ctx) { try { ctx = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { return null; } }
-    if (ctx && ctx.state === 'suspended') { try { ctx.resume(); } catch (e) {} }
-    return ctx;
-  }
-  ['pointerdown', 'touchstart', 'keydown'].forEach((ev) => {
-    window.addEventListener(ev, () => { ensure(); unlocked = true; }, { once: true, passive: true });
-  });
-  function tone(freq, dur, type, vol, delay, slide) {
-    const c = ensure(); if (!c) return;
-    const t0 = c.currentTime + (delay || 0);
-    const o = c.createOscillator(); const g = c.createGain();
-    o.type = type || 'sine';
-    o.frequency.setValueAtTime(freq, t0);
-    if (slide) o.frequency.exponentialRampToValueAtTime(slide, t0 + dur);
-    g.gain.setValueAtTime(0.0001, t0);
-    g.gain.exponentialRampToValueAtTime(vol || 0.10, t0 + 0.02);
-    g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
-    o.connect(g); g.connect(c.destination);
-    o.start(t0); o.stop(t0 + dur + 0.05);
-  }
-  const SOUNDS = {
-    ding:  () => { tone(880, 0.16, 'sine', 0.085); tone(1318, 0.20, 'sine', 0.065, 0.09); },
-    chime: () => { [523.25, 659.25, 783.99, 1046.5].forEach((f, i) => tone(f, 0.30, 'sine', 0.075, i * 0.11)); },
-    start: () => { tone(392, 0.10, 'sine', 0.055); tone(523.25, 0.16, 'sine', 0.055, 0.09); },
-    err:   () => { tone(220, 0.22, 'sine', 0.09); tone(183, 0.26, 'sine', 0.08, 0.15); },
-    click: () => tone(660, 0.05, 'sine', 0.045)
-  };
-  return {
-    play(name) {
-      try {
-        if (localStorage.getItem('arvexa_sounds') === 'off') return;
-        if (!ctx && !unlocked) return;
-        if (SOUNDS[name]) SOUNDS[name]();
-      } catch (e) {}
-    },
-    set(on) { try { localStorage.setItem('arvexa_sounds', on ? 'on' : 'off'); } catch (e) {} }
-  };
-})();
+/* ✅ v10.18 — SILENT LUXURY : moteur inline MIGRÉ vers arvexa-sound.js
+   (moteur centralisé commun : fichiers originaux + repli Web Audio, volume
+   60 % mémorisé, activation globale, priorités, anti-double). Règles
+   Flash Cards : génération lancée → processingPulse · cartes prêtes →
+   successSignature · erreur → softAlert. */
 </script>
 <script type="module">
   import { initializeApp } from "firebase/app";
@@ -856,7 +820,7 @@ window.ARVX_SND = (function () {
     $('genCourseLine').textContent = (SUBJECT_META[selSubject]?.label || selSubject) + ' · ' + courseLabel;
     $('genSteps').classList.add('show');
     $('generateBtn').scrollIntoView({ behavior: 'smooth', block: 'center' });
-    try { if (window.ARVX_SND) ARVX_SND.play('start'); } catch (e) {} /* ✅ v10.10 — son doux : génération lancée */
+    try { if (window.ARVEXA_SND) ARVEXA_SND.play('processingPulse'); } catch (e) {} /* ✅ v10.10 — son doux : génération lancée */
 
     /* les étapes défilent (barre + pastilles + % — design uniforme Résumé) */
     const t0 = Date.now();
@@ -916,7 +880,7 @@ window.ARVX_SND = (function () {
       const progEnd = $('genProgTxt'); if (progEnd) progEnd.textContent = 'Tes cartes sont prêtes !';
       for (let i = 1; i <= 3; i++) { $('gStep' + i).classList.remove('active'); $('gStep' + i).classList.add('done'); }
       $('genSub3').textContent = cards.length + ' cartes prêtes — ouverture…';
-      try { if (window.ARVX_SND) ARVX_SND.play('chime'); } catch (e) {} /* ✅ v10.10 — carillon : cartes prêtes */
+      try { if (window.ARVEXA_SND) ARVEXA_SND.play('successSignature'); } catch (e) {} /* ✅ v10.10 — carillon : cartes prêtes */
       try {
         localStorage.setItem(DECK_KEY, JSON.stringify({
           cards: cards,
@@ -946,7 +910,7 @@ window.ARVX_SND = (function () {
       console.error('Flash cards :', err);
       clearInterval(genTick);
       $('genSteps').classList.remove('show');
-      try { if (window.ARVX_SND) ARVX_SND.play('err'); } catch (e) {} /* ✅ v10.10 — son doux d'échec */
+      try { if (window.ARVEXA_SND) ARVEXA_SND.play('softAlert'); } catch (e) {} /* ✅ v10.10 — son doux d'échec */
       toast(err.message || 'Erreur — réessaie.', false);
     } finally {
       generating = false;

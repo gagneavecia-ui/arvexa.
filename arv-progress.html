@@ -1341,6 +1341,66 @@ main {
 .mode-card .mode-name { font-size: 13.5px; font-weight: 700; letter-spacing: -0.01em; }
 
 .mode-card .mode-desc { font-size: 11px; color: var(--text-muted); line-height: 1.45; }
+/* ✅ v10.15 — pastille de LIMITE sur chaque mode (4000 mots / 2 images / 10 pages) */
+.mode-card .mode-limit {
+  display: inline-flex; align-items: center; gap: 4px;
+  margin-top: 7px; padding: 3px 9px; border-radius: 999px;
+  font-size: 9.5px; font-weight: 700; letter-spacing: 0.02em;
+  color: var(--accent-bright, #E0B84A); background: rgba(224, 184, 74, 0.12);
+  border: 1px solid rgba(224, 184, 74, 0.28);
+}
+/* ✅ v10.15 — écran « images téléchargées » : les 2 petites cases demandées */
+.ac-img-ready { display: flex; gap: 10px; margin: 14px 0 4px; }
+.ac-img-box {
+  flex: 1; min-width: 0; border-radius: 14px; padding: 10px;
+  background: rgba(var(--rgb-soft, 255,255,255), 0.05); border: 1px solid rgba(var(--rgb-soft, 255,255,255), 0.12);
+  display: flex; flex-direction: column; align-items: center; gap: 7px;
+  animation: acBoxIn 0.4s cubic-bezier(0.25, 1, 0.5, 1) both;
+}
+.ac-img-box:nth-child(2) { animation-delay: 0.14s; }
+.ac-img-thumb {
+  width: 100%; aspect-ratio: 3 / 4; max-height: 120px; object-fit: cover;
+  border-radius: 9px; border: 1px solid rgba(var(--rgb-soft, 255,255,255), 0.15); background: #000;
+}
+.ac-img-ok { display: flex; align-items: center; gap: 5px; font-size: 11px; font-weight: 700; color: #3ECF8E; }
+.ac-img-ok i { font-size: 12px; }
+@keyframes acBoxIn { from { opacity: 0; transform: translateY(10px) scale(0.94); } to { opacity: 1; transform: none; } }
+/* ✅ v10.15 — sélecteur de pages PDF : grille de vignettes cochables */
+.ac-pdf-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 9px; margin: 12px 0 4px; max-height: 300px; overflow-y: auto; padding: 2px; }
+.ac-pdf-page {
+  position: relative; border-radius: 10px; overflow: hidden; cursor: pointer;
+  border: 2px solid rgba(var(--rgb-soft, 255,255,255), 0.14); background: rgba(var(--rgb-soft, 255,255,255), 0.05);
+  padding: 0; transition: transform 0.15s ease, border-color 0.15s ease;
+  animation: acBoxIn 0.35s cubic-bezier(0.25, 1, 0.5, 1) both;
+}
+.ac-pdf-page:active { transform: scale(0.97); }
+.ac-pdf-page canvas { display: block; width: 100%; height: auto; }
+.ac-pdf-page .ac-pdf-num {
+  position: absolute; top: 5px; left: 5px; z-index: 2;
+  min-width: 20px; height: 20px; padding: 0 5px; border-radius: 999px;
+  display: flex; align-items: center; justify-content: center;
+  font-size: 10px; font-weight: 800; color: #fff; background: rgba(0, 0, 0, 0.55);
+}
+.ac-pdf-page .ac-pdf-check {
+  position: absolute; top: 5px; right: 5px; z-index: 2;
+  width: 20px; height: 20px; border-radius: 999px;
+  display: flex; align-items: center; justify-content: center;
+  font-size: 10px; color: #fff; background: rgba(0, 0, 0, 0.45); border: 1.5px solid rgba(255, 255, 255, 0.5);
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+.ac-pdf-page.sel { border-color: var(--accent-bright, #E0B84A); box-shadow: 0 0 0 3px rgba(224, 184, 74, 0.18); }
+.ac-pdf-page.sel .ac-pdf-check { background: var(--accent-bright, #E0B84A); border-color: var(--accent-bright, #E0B84A); color: #1a1a1a; }
+.ac-pdf-count { text-align: center; font-size: 12px; font-weight: 700; margin: 8px 0 2px; color: var(--text-light); }
+.ac-pdf-count b { color: var(--accent-bright, #E0B84A); }
+/* ✅ v10.15 — apparitions animées de la CARTE MENTALE (demande propriétaire) */
+.mmap-card.mm-enter { animation: mmCardIn 0.5s cubic-bezier(0.25, 1, 0.5, 1) both; }
+@keyframes mmCardIn { from { opacity: 0; transform: scale(0.82); } to { opacity: 1; transform: scale(1); } }
+.mmap-lines path.mm-draw { transition: stroke-dashoffset 0.7s cubic-bezier(0.4, 0, 0.2, 1); }
+@media (prefers-reduced-motion: reduce) {
+  .mmap-card.mm-enter { animation: none; }
+  .mmap-lines path.mm-draw { transition: none; }
+  .ac-img-box, .ac-pdf-page { animation: none; }
+}
 
 .verify-stage .form-field { margin-bottom: 12px; }
 
@@ -3794,7 +3854,86 @@ window.firebaseAuth = auth;
 window.ARVX_AI_AUTH_PROVIDER = async () => (auth.currentUser ? await getIdToken(auth.currentUser, true) : null);
 
 const MIN_CONTENT_LENGTH = 40;
-const MAX_CONTENT_LENGTH = 2500; // calibré IA : taille que l'analyse traite sans problème
+// ✅ v10.15 — LIMITES PAR MODE (demande propriétaire : « si le cours a été mis
+// par texte on limite le nombre de mots à 4000, si c'est par PDF 10 pages
+// sélectionnées, si c'est images 2 images ») :
+//   · AC_MAX_WORDS      → modes TEXTE et VOCAL (compteur en mots) ;
+//   · AC_MAX_IMAGES     → mode PHOTOS (2 images, téléversées SANS extraction
+//     de mots : l'élève valide 2 cases « téléchargée » puis appuie sur
+//     « Continuer » pour lancer le résumé) ;
+//   · AC_MAX_PAGES      → mode PDF (l'élève CHOISIT ses pages, max 10) ;
+//   · MAX_CONTENT_LENGTH → filet de sécurité en caractères, aligné serveur.
+const MAX_CONTENT_LENGTH = 40000;
+const AC_MAX_WORDS = 4000;
+const AC_MAX_IMAGES = 2;
+const AC_MAX_PAGES = 10;
+const AC_TEXT_MAX_CHARS = 32000;   // garde-fou ~4000 mots (textarea texte/vocal)
+
+function acCountWords(t) { const w = String(t || '').trim().split(/\s+/).filter(Boolean); return w.length; }
+function acClampWords(t, maxWords) {
+  const w = String(t || '').trim().split(/\s+/).filter(Boolean);
+  return w.length <= maxWords ? w.join(' ') : w.slice(0, maxWords).join(' ');
+}
+
+/* ✅ v10.15 — SONS RESTAURÉS (demande propriétaire : « remets les sons pour
+   les différentes actions — le début, chaque étape, la fin et la présentation
+   du résumé »). Moteur Web Audio INLINE (zéro fichier, zéro réseau) :
+   débloqué au 1er geste utilisateur, faible volume, enveloppes douces.
+   Réglage persistant : localStorage arvexa_sounds = 'on' | 'off' (défaut on).
+   Points d'insertion : ouverture modale → 'click' · lancement extraction
+   → 'start' · étape franchie → 'tick' · extraction terminée → 'ding' ·
+   analyse terminée → 'success' · erreur → 'err' · doublon → 'pop' ·
+   carte mentale posée → 'pop'. */
+window.ARVX_SND = (function () {
+  let ctx = null;
+  let unlocked = false;
+  function ensure() {
+    if (!ctx) {
+      try { ctx = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { return null; }
+    }
+    if (ctx && ctx.state === 'suspended') { try { ctx.resume(); } catch (e) {} }
+    return ctx;
+  }
+  ['pointerdown', 'touchstart', 'keydown'].forEach((ev) => {
+    window.addEventListener(ev, () => { ensure(); unlocked = true; }, { once: true, passive: true });
+  });
+  function tone(freq, dur, type, vol, delay, slide) {
+    const c = ensure(); if (!c) return;
+    const t0 = c.currentTime + (delay || 0);
+    const o = c.createOscillator(); const g = c.createGain();
+    o.type = type || 'sine';
+    o.frequency.setValueAtTime(freq, t0);
+    if (slide) o.frequency.exponentialRampToValueAtTime(slide, t0 + dur);
+    g.gain.setValueAtTime(0.0001, t0);
+    g.gain.exponentialRampToValueAtTime(vol || 0.10, t0 + 0.02);
+    g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+    o.connect(g); g.connect(c.destination);
+    o.start(t0); o.stop(t0 + dur + 0.05);
+  }
+  const SOUNDS = {
+    ding:  () => { tone(880, 0.16, 'sine', 0.085); tone(1318, 0.20, 'sine', 0.065, 0.09); },
+    chime: () => { [523.25, 659.25, 783.99, 1046.5].forEach((f, i) => tone(f, 0.30, 'sine', 0.075, i * 0.11)); },
+    pop:   () => tone(320, 0.09, 'triangle', 0.11, 0, 170),
+    tick:  () => tone(1050, 0.05, 'sine', 0.04),
+    err:   () => { tone(220, 0.22, 'sine', 0.09); tone(183, 0.26, 'sine', 0.08, 0.15); },
+    click: () => tone(660, 0.05, 'sine', 0.045),
+    start:   () => { tone(392, 0.10, 'sine', 0.055); tone(523.25, 0.16, 'sine', 0.055, 0.09); },
+    success: () => { [587.33, 698.46, 880, 1174.66].forEach((f, i) => tone(f, 0.34, i === 3 ? 'sine' : 'triangle', 0.06, i * 0.12)); },
+    good:    () => { tone(783.99, 0.10, 'sine', 0.07); tone(1046.5, 0.16, 'sine', 0.06, 0.08); },
+    bad:     () => { tone(311.13, 0.12, 'triangle', 0.05); tone(246.94, 0.16, 'triangle', 0.05, 0.09); }
+  };
+  return {
+    play(name) {
+      try {
+        if (localStorage.getItem('arvexa_sounds') === 'off') return;
+        if (!ctx && !unlocked) return;
+        if (SOUNDS[name]) SOUNDS[name]();
+      } catch (e) {}
+    },
+    set(on) { try { localStorage.setItem('arvexa_sounds', on ? 'on' : 'off'); } catch (e) {} }
+  };
+})();
+function acSnd(n) { try { if (window.ARVX_SND) ARVX_SND.play(n); } catch (e) {} }
 
 var SUBJECTS = {
   mathematiques: { label: 'Mathématiques', emoji: '📐', profile: 'scientific' },
@@ -5397,7 +5536,12 @@ function renderMindmap(mm, posKey) {
     const pos = `left:${nd.x.toFixed(1)}px;top:${nd.y.toFixed(1)}px;`;
     const tint = (nd.colorIdx !== undefined && nd.level > 0) ? ` data-mm="${nd.colorIdx}"` : '';
     const tap = nd.level === 0 ? 'Carte mère' : (nd.level === 1 ? 'Branche — explication' : 'Explication');
-    return `<button type="button" class="mmap-card ${cls}" style="${pos}"${tint} data-node="${nd.id}" draggable="false">
+    /* ✅ v10.15 — APPARITIONS ANIMÉES (demande propriétaire : « les apparitions
+       qui sont animées ») : la carte mère se pose d'abord, puis chaque branche
+       surgit l'une après l'autre, puis les détails — un rythme doux, jamais
+       > 1,3 s au total. */
+    const mmDelay = nd.level === 0 ? 80 : Math.min(1250, (nd.level === 1 ? 300 + (nd.idx || 0) * 110 : 640 + (nd.idx || 0) * 70));
+    return `<button type="button" class="mmap-card ${cls} mm-enter" style="${pos}animation-delay:${mmDelay}ms;"${tint} data-node="${nd.id}" draggable="false">
       <span class="mm-num">${nd.idx + 1}</span>
       <span class="mm-title">${escapeHtml(nd.title)}</span>
       <span class="mm-tap"><i class="fas fa-hand-pointer"></i> ${tap}</span>
@@ -5553,6 +5697,29 @@ function bindMindmap(rootEl) {
         world.style.height = `${Math.round(nH)}px`;
       }
       svg.innerHTML = mmDefs() + paths;
+      /* ✅ v10.15 — liaisons DESSINÉES (apparitions animées) : au premier
+         affichage, chaque trait se trace du parent vers l'enfant (dashoffset),
+         en cascade — comme si la carte se construisait sous les yeux. */
+      if (!wrap.__mmLinesDrawn && paths) {
+        wrap.__mmLinesDrawn = true;
+        const pl = svg.querySelectorAll('path:not([marker-end=""])');
+        pl.forEach((pth, i) => {
+          try {
+            const L = pth.getTotalLength ? pth.getTotalLength() : 0;
+            if (!L) return;
+            pth.classList.add('mm-draw');
+            pth.style.strokeDasharray = `${L}`;
+            pth.style.strokeDashoffset = `${L}`;
+            pth.style.transitionDelay = `${Math.min(700, 150 + i * 90)}ms`;
+            requestAnimationFrame(() => requestAnimationFrame(() => { pth.style.strokeDashoffset = '0'; }));
+            setTimeout(() => {
+              pth.style.strokeDasharray = 'none';
+              pth.style.strokeDashoffset = '0';
+              pth.style.transitionDelay = '0ms';
+            }, 1600 + i * 90);
+          } catch (e) {}
+        });
+      }
     };
     redraw();
 
@@ -6896,17 +7063,23 @@ function acEnsurePdfJs() {
 
 // Extraction de la couche TEXTE du PDF (rapide, exacte). Si le PDF est un
 // scan (presque aucun texte) → retour scanned:true et la page passera par l'OCR.
-async function acExtractPdfText(file, onProgress) {
+async function acExtractPdfText(file, onProgress, pages) {
   let lib;
   try { lib = await acEnsurePdfJs(); } catch (e) { throw new Error('Impossible de charger le lecteur PDF.'); }
   let pdf;
   try { pdf = await lib.getDocument({ data: await file.arrayBuffer() }).promise; }
   catch (e) { throw new Error('Impossible de lire ce PDF — essaie un autre fichier.'); }
 
-  const maxPages = Math.min(pdf.numPages, 10);
+  /* ✅ v10.15 — PAGES CHOISIES : `pages` = tableau 1-based des pages
+     sélectionnées par l'élève (max 10) ; on ne lit PLUS les 10 premières
+     pages aveuglément, mais UNIQUEMENT celles qu'il a cochées. */
+  const pageList = (Array.isArray(pages) && pages.length)
+    ? pages.map(Number).filter((p) => Number.isInteger(p) && p >= 1 && p <= pdf.numPages).slice(0, 20)
+    : Array.from({ length: Math.min(pdf.numPages, 10) }, (_, i) => i + 1);
   let text = '';
-  for (let p = 1; p <= maxPages; p++) {
-    if (onProgress) onProgress(p, maxPages, pdf.numPages);
+  for (let i = 0; i < pageList.length; i++) {
+    const p = pageList[i];
+    if (onProgress) onProgress(i + 1, pageList.length, pdf.numPages);
     if (window.__acJobApi && window.__acJobApi.cancelled()) throw Object.assign(new Error('Annulé'), { code: 'AC_CANCELLED' }); // ✅ v8.40
     try {
       const page = await pdf.getPage(p);
@@ -6978,6 +7151,7 @@ async function acOcrImages(images, onProgress, onBatchStart) {
     // une ULTIME tentative individuelle après la boucle (3e sécurité).
     if (!t) failedImages.push(...imgs);
     if (t) parts.push(t);
+    acSnd('tick'); /* ✅ v10.15 — un tick discret : un lot de lecture terminé */
     // ✅ v8.41 — le pourcentage avance ICI (lot réellement terminé), jamais avant
     if (onProgress) onProgress(b + 1, batches.length, parts.join('\n\n'));
   }
@@ -7072,18 +7246,24 @@ function acJobWatchdogArm(ms) {
   acJob.watchdogFired = false;
   acJob.watchdog = setTimeout(() => {
     if (!acJob.active) return;
-    acJob.watchdogFired = true;
-    if (acJob.kind === 'analyse') { try { acAnalysisStop(); } catch (e) {} }
-    acJobStop();
-    acLockSet(false);
-    try {
-      showToast('Le service met trop de temps à répondre — ton texte est conservé, tu peux relancer', 'info', 5200);
-      if (__isAddCourseModalOpen) showModeChoiceSafe();
-    } catch (e) {}
+    acJobWatchdogFire();
   }, ms);
 }
 function acJobWatchdogClear() {
   try { if (acJob.watchdog) { clearTimeout(acJob.watchdog); acJob.watchdog = null; } } catch (e) {}
+}
+/* ✅ v10.15 — le garde-fou libère l'écran : l'élève n'est JAMAIS enfermé. */
+function acJobWatchdogFire() {
+  if (!acJob.active) return;
+  acJob.watchdogFired = true;
+  acSnd('err');
+  if (acJob.kind === 'analyse') { try { acAnalysisStop(); } catch (e) {} }
+  acJobStop();
+  acLockSet(false);
+  try {
+    showToast('Le service met trop de temps à répondre — ton texte est conservé, tu peux relancer', 'info', 5200);
+    if (__isAddCourseModalOpen) showModeChoiceSafe();
+  } catch (e) {}
 }
 
 function acPillEnsure() {
@@ -7178,6 +7358,7 @@ function acJobBegin(kind, label) {
   acJobWatchdogArm(5 * 60 * 1000); // garde-fou : jamais enfermé plus de 5 min
   acPillUpdate();
   acJobStep(1, label);
+  acSnd('start'); /* ✅ v10.15 — son doux : le processus commence */
   /* ✅ v8.89 — plus de miroir de notification : le suivi vit DANS la page
      verrouillée (les pop-ups sur les autres pages sont supprimés). */
 }
@@ -7308,15 +7489,22 @@ function acAnalysisScreenHtml() {
 }
 
 // Peint l'état des étapes depuis acJob.pct (monotone, 0..100).
+// ✅ v10.15 — un TICK discret à chaque étape qui bascule (« le début, chaque
+// étape, la fin ») — le son accompagne la progression sans la surveiller.
+let __acLastRunningStep = -1;
 function acAnalysisPaint() {
   const pct = acJob.pct || 0;
+  let run = -1;
   document.querySelectorAll('[data-ac-step]').forEach((row) => {
     const i = Number(row.dataset.acStep || 0);
     const mark = AC_ANALYSE_MARKS[i] || 0;
     const nextMark = AC_ANALYSE_MARKS[i + 1];
-    row.classList.toggle('running', pct >= mark && (nextMark === undefined || pct < nextMark));
+    const isRunning = pct >= mark && (nextMark === undefined || pct < nextMark);
+    row.classList.toggle('running', isRunning);
+    if (isRunning) run = i;
     row.classList.toggle('done', nextMark !== undefined ? pct >= nextMark : false);
   });
+  if (run >= 0 && run !== __acLastRunningStep) { acSnd('tick'); __acLastRunningStep = run; }
   const pctEl = document.getElementById('acPct');
   const barEl = document.getElementById('acBarFill');
   const txtEl = document.getElementById('acProgTxt');
@@ -7379,6 +7567,7 @@ function acAnalysisMarkAllDone() {
     if (txtEl) txtEl.textContent = 'Analyse terminée — ton résumé arrive';
   }
   requestAnimationFrame(frame);
+  acSnd('success'); /* ✅ v10.15 — accord final : toutes les étapes cochées */
 }
 function acAnalysisStop() {
   if (acAnalysisTimer) { clearInterval(acAnalysisTimer); acAnalysisTimer = null; }
@@ -7391,11 +7580,13 @@ function acFinishExtraction(text, sourceLabel) {
   // ✅ v8.41 — le texte extrait est désormais dans la file (statut « Prêt ») :
   // même si l'élève ferme tout, il le retrouvera en appuyant sur Ajouter.
   if (!text || String(text).trim().length === 0) {
+    acSnd('err'); /* ✅ v10.15 — rien n'a été lu */
     showToast('Aucun texte lisible — essaie d\'autres images ou un PDF texte', 'error', 5000);
     acJobStop();
     if (__isAddCourseModalOpen) showModeChoiceSafe();
     return false;
   }
+  acSnd('ding'); /* ✅ v10.15 — carillon : extraction terminée, le texte arrive */
   const finished = String(text);
   // ✅ v8.41 — le contexte de l'EXTRACTION (cours ou section) accompagne son
   // texte : la rouverture ne peut pas l'égarer.
@@ -7631,6 +7822,7 @@ function openAddCourseModal(context) {
       <div id="acBody"></div>
     </div>
   `);
+  acSnd('click'); /* ✅ v10.15 — la modale s'ouvre avec un clic doux */
 
   const acBody = $('acBody');
   let acText = resumeText;   // texte de la leçon (source de vérité)
@@ -7710,26 +7902,31 @@ function openAddCourseModal(context) {
           <span class="mode-ico"><i class="fas fa-keyboard"></i></span>
           <span class="mode-name">Texte</span>
           <span class="mode-desc">Copie ou tape ta leçon au clavier</span>
+          <span class="mode-limit"><i class="fas fa-align-left"></i> Jusqu'à 4 000 mots</span>
         </button>
         <button type="button" class="mode-card" data-mode="photos">
           <span class="mode-ico"><i class="fas fa-images"></i></span>
           <span class="mode-name">Photos</span>
-          <span class="mode-desc">ARVEXA lit le texte de tes images (OCR)</span>
+          <span class="mode-desc">Téléverse tes images, ARVEXA les résume</span>
+          <span class="mode-limit"><i class="fas fa-camera"></i> 2 images · résumé direct</span>
         </button>
         <button type="button" class="mode-card" data-mode="vocal">
           <span class="mode-ico"><i class="fas fa-microphone"></i></span>
           <span class="mode-name">Vocal</span>
           <span class="mode-desc">Dicte ta leçon en parlant</span>
+          <span class="mode-limit"><i class="fas fa-waveform-lines"></i> Dictée libre</span>
         </button>
         <button type="button" class="mode-card" data-mode="pdf">
           <span class="mode-ico"><i class="fas fa-file-pdf"></i></span>
           <span class="mode-name">PDF</span>
-          <span class="mode-desc">Envoie ton cours PDF (max 7 Mo), ARVEXA extrait tout</span>
+          <span class="mode-desc">Choisis les pages à résumer (max 7 Mo)</span>
+          <span class="mode-limit"><i class="fas fa-file-lines"></i> Tes pages · max 10</span>
         </button>
       </div>
     `;
     acBody.querySelectorAll('.mode-card').forEach((card) => {
       card.addEventListener('click', () => {
+        acSnd('click'); /* ✅ v10.15 — son doux à chaque choix de mode */
         const mode = card.dataset.mode;
         if (mode === 'texte') showTextMode();
         else if (mode === 'photos') startPhotoPicker();
@@ -7778,17 +7975,25 @@ function openAddCourseModal(context) {
   }
 
   // ═══ Écran 2 — vérification du texte (commun à tous les modes) ═══
+  // ✅ v10.15 — limite affichée SELON le mode : TEXTE = compteur en MOTS
+  // (4 000 mots, demande propriétaire), PDF/extraction = compteur en
+  // caractères (filet serveur 40 000). Le dépassement est coupé proprement
+  // (jamais de mot tronqué) avec un avertissement sonore doux.
   function showVerifyMode() {
     stopAcDictation();
     const srcLabel = { texte: 'Texte', photos: 'Photos (OCR)', vocal: 'Dictée vocale', pdf: 'PDF' }[acMode] || 'Ta leçon';
-    setSubtitle(`${srcLabel} — vérifie et corrige ton texte avant l'analyse`);
+    const isWords = acMode === 'texte';
+    const maxChars = isWords ? AC_TEXT_MAX_CHARS : MAX_CONTENT_LENGTH;
+    setSubtitle(isWords
+      ? `${srcLabel} — vérifie ton texte (jusqu'à 4 000 mots)`
+      : `${srcLabel} — vérifie et corrige ton texte avant l'analyse`);
     acBody.innerHTML = `
       <div class="verify-stage">
         <button type="button" class="mode-back" id="acBackBtn"><i class="fas fa-arrow-left"></i> Changer de mode</button>
         <div class="form-field">
           <label class="form-label">Ta leçon (modifiable)</label>
-          <textarea class="form-textarea" id="acTextArea" placeholder="Ton cours apparaîtra ici…" maxlength="${MAX_CONTENT_LENGTH}"></textarea>
-          <div class="char-counter" id="acCounter">0 / ${MAX_CONTENT_LENGTH}</div>
+          <textarea class="form-textarea" id="acTextArea" placeholder="Ton cours apparaîtra ici…" maxlength="${maxChars}"></textarea>
+          <div class="char-counter" id="acCounter">${isWords ? '0 / 4 000 mots' : `0 / ${MAX_CONTENT_LENGTH}`}</div>
         </div>
         <div class="extract-note">💡 ARVEXA lira ce texte, détectera la matière et créera la section toute seule. Tu pourras renommer chaque titre ensuite.</div>
         <button class="btn-full primary" id="acSubmitBtn" disabled>
@@ -7800,14 +8005,29 @@ function openAddCourseModal(context) {
     `;
     const ta = $('acTextArea');
     const counter = $('acCounter');
-    ta.value = acText.slice(0, MAX_CONTENT_LENGTH);
+    ta.value = isWords ? String(acText || '') : String(acText || '').slice(0, maxChars);
+    let warnedWords = false;
     const updateReady = () => {
-      if (ta.value.length > MAX_CONTENT_LENGTH) ta.value = ta.value.slice(0, MAX_CONTENT_LENGTH);
+      if (!isWords && ta.value.length > maxChars) ta.value = ta.value.slice(0, maxChars);
+      if (isWords && acCountWords(ta.value) > AC_MAX_WORDS) {
+        ta.value = acClampWords(ta.value, AC_MAX_WORDS);
+        if (!warnedWords) {
+          warnedWords = true;
+          acSnd('err');
+          showToast(`Limite atteinte : 4 000 mots maximum pour un cours tapé à la main`, 'info', 4200);
+        }
+      }
       acText = ta.value;
       const len = ta.value.trim().length;
       $('acSubmitBtn').disabled = len < MIN_CONTENT_LENGTH;
-      counter.textContent = `${ta.value.length} / ${MAX_CONTENT_LENGTH}`;
-      counter.classList.toggle('limit', ta.value.length >= MAX_CONTENT_LENGTH);
+      if (isWords) {
+        const w = acCountWords(ta.value);
+        counter.textContent = `${w.toLocaleString('fr-FR')} / ${AC_MAX_WORDS.toLocaleString('fr-FR')} mots`;
+        counter.classList.toggle('limit', w >= AC_MAX_WORDS);
+      } else {
+        counter.textContent = `${ta.value.length} / ${maxChars}`;
+        counter.classList.toggle('limit', ta.value.length >= maxChars);
+      }
       // ✅ v8.83 — brouillon automatique : chaque frappe est conservée
       try { acDraftQueue(acText, acMode, __acOpenCtx); } catch (e) {}
     };
@@ -7834,9 +8054,16 @@ function openAddCourseModal(context) {
     showVerifyMode();
   }
 
-  // ═══ Mode PHOTOS — galerie / appareil → OCR ═══
-  // ✅ v8.40 — pourcentage FIABLE (0 → 100 calculé sur les étapes réellement
-  // finies) + extraction en ARRIÈRE-PLAN possible (« Continuer en arrière-plan »).
+  // ═══ Mode PHOTOS — TÉLVERSEMENT SEUL, puis résumé (✅ v10.15) ═══
+  // Demande propriétaire : « pour les images c'est limité à 2 — même si on
+  // fait l'extraction de l'image et qu'elle compte plus de 6000 mots on la
+  // prend : le système téléverse juste les images, il ne fait PAS
+  // l'extraction des mots. Une fois téléversées, il montre deux petites
+  // cases qui présentent que les images ont été téléchargées, et l'élève
+  // peut appuyer sur le bouton qui permet de continuer et de faire le
+  // résumé ». Donc : sélection (≤ 2) → compression/vérification de lecture
+  // → écran des 2 cases « téléchargée » → bouton Continuer → résumé (la
+  // lecture OCR vit DANS le résumé, sans limite de mots affichée).
   function startPhotoPicker() {
     acMode = 'photos';
     const input = document.createElement('input');
@@ -7846,62 +8073,117 @@ function openAddCourseModal(context) {
     input.style.display = 'none';
     document.body.appendChild(input);
     input.addEventListener('change', async () => {
-      const files = Array.from(input.files || []).slice(0, 8);
+      let files = Array.from(input.files || []);
       input.remove();
       if (files.length === 0) { showModeChoice(); return; }
+      if (files.length > AC_MAX_IMAGES) {
+        showToast(`${AC_MAX_IMAGES} images maximum — les ${AC_MAX_IMAGES} premières ont été gardées`, 'info', 4200);
+        files = files.slice(0, AC_MAX_IMAGES);
+      }
       if (!window.ARVX_AI) { showToast('Service indisponible — réessaie', 'error'); showModeChoice(); return; }
 
+      // Étape locale rapide : compresser + VÉRIFIER que chaque image est lisible
+      // (aucun verrou de job : rien n'est envoyé tant que l'élève n'a pas appuyé
+      // sur « Continuer »). Son doux à chaque image prête.
       acBusy = true;
       acBody.innerHTML = acProgressScreenHtml(`Préparation de ${files.length} image${files.length > 1 ? 's' : ''}…`);
-
-      const myToken = ++acJob.seq;
-      acJob.modalToken = myToken;
-      acJobBegin('photos', `Extraction de ${files.length} image${files.length > 1 ? 's' : ''}`);
+      const images = [];
       try {
-        const images = [];
         for (let i = 0; i < files.length; i++) {
-          if (acJob.cancelled) throw Object.assign(new Error('Annulé'), { code: 'AC_CANCELLED' });
-          acJobStep(1 + Math.round(((i + 1) / files.length) * 19), `Image ${i + 1}/${files.length} — préparation…`);
+          acJobStep(Math.round(((i + 1) / files.length) * 60), `Image ${i + 1}/${files.length} — préparation…`);
           // ✅ v8.42 — photos de cahier : 1600 px (plus de détail pour le
           // manuscrit) + enhancement automatique du contraste
           images.push(await window.ARVX_AI.compressImageFile(files[i], { maxSide: 1600, quality: 0.82, enhance: true }));
+          acSnd('tick'); /* ✅ v10.15 — image prête */
         }
-        // ✅ v8.41 — OCR par lots : 20 % → 90 %, le % n'avance QUAND un lot est
-        // réellement terminé ; pendant un lot, le libellé montre le travail en
-        // cours. Texte partiel stocké au fil des lots → zéro perte.
-        const text = await acOcrImages(images, (done, total, partial) => {
-          if (acJob.cancelled) throw Object.assign(new Error('Annulé'), { code: 'AC_CANCELLED' });
-          acJobText(partial);
-          acJobStep(20 + Math.round((done / Math.max(total, 1)) * 70), `Lecture des images… (${done}/${total})`);
-        }, (b, total) => {
-          acJob.label = `Lecture du lot ${b + 1}/${total}… — continue en arrière-plan si tu veux`;
-          const txtEl = document.getElementById('acProgTxt');
-          if (txtEl) txtEl.textContent = acJob.label;
-          acPillUpdate();
-        });
-        if (acJob.cancelled) throw Object.assign(new Error('Annulé'), { code: 'AC_CANCELLED' });
-        acJobStep(95, 'Assemblage du texte…');
         acBusy = false;
-        acFinishExtraction(text, 'Photos (OCR)');
-        if (text && String(text).trim().length > 0 && text.length > MAX_CONTENT_LENGTH) {
-          showToast(`Extrait ramené à ${MAX_CONTENT_LENGTH} caractères`, 'info');
-        }
+        acSnd('pop'); /* ✅ v10.15 — les deux cases apparaissent */
+        showImagesReadyScreen(images);
       } catch (e) {
         acBusy = false;
-        acJobStop();
-        if (e.code !== 'AC_CANCELLED') {
-          showToast(window.ARVX_AI?.errMessage ? window.ARVX_AI.errMessage(e?.code || '') : (e.message || 'Extraction impossible'), 'error', 5000);
-          showModeChoice();
-        }
+        acSnd('err');
+        showToast('Une image n\'a pas pu être lue — essaie une photo plus nette', 'error', 5000);
+        showModeChoice();
       }
     }, { once: true });
     setTimeout(() => input.click(), 50);
+  }
+
+  // ✅ v10.15 — ÉCRAN « IMAGES TÉLÉCHARGÉES » : deux petites cases (vignette +
+  // coche verte « Téléchargée ») + bouton Continuer qui lance le RÉSUMÉ.
+  function showImagesReadyScreen(images) {
+    const boxes = images.map((dataUrl, i) => `
+      <div class="ac-img-box">
+        <img class="ac-img-thumb" src="${dataUrl}" alt="Image ${i + 1}">
+        <span class="ac-img-ok"><i class="fas fa-circle-check"></i> Image ${i + 1} téléchargée</span>
+      </div>`).join('');
+    acBody.innerHTML = `
+      <div class="verify-stage">
+        <button type="button" class="mode-back" id="acBackBtn"><i class="fas fa-arrow-left"></i> Changer de mode</button>
+        <div class="ac-img-ready">${boxes}</div>
+        <div class="extract-note">💡 Tes ${images.length > 1 ? `${images.length} images sont` : 'image est'} en sécurité. ARVEXA les lira au moment du résumé — <b>aucune limite de mots</b> sur les images.</div>
+        <button class="btn-full primary" id="acGoSummaryBtn">
+          <span class="btn-icon"><i class="fas fa-wand-magic-sparkles"></i></span>
+          <span class="btn-text">Continuer — Résumer maintenant</span>
+          <span class="spinner"></span>
+        </button>
+      </div>
+    `;
+    $('acBackBtn').addEventListener('click', showModeChoice);
+    $('acGoSummaryBtn').addEventListener('click', () => runImagesSummary(images));
+  }
+
+  // ✅ v10.15 — bouton CONTINUER : le résumé démarre (lecture des images +
+  // analyse enchaînées en UN seul parcours, sans écran de vérification du
+  // texte et sans limite de mots affichée).
+  async function runImagesSummary(images) {
+    if (acBusy || acJob.active) return;
+    const btn = $('acGoSummaryBtn');
+    if (btn) { btn.disabled = true; btn.classList.add('loading'); }
+    const myToken = ++acJob.seq;
+    acJob.modalToken = myToken;
+    acJobBegin('photos', `Résumé de ${images.length > 1 ? 'tes ' + images.length + ' images' : 'ton image'}`);
+    try {
+      acJobStep(8, 'Lecture des images…');
+      const text = await acOcrImages(images, (done, total, partial) => {
+        if (acJob.cancelled) throw Object.assign(new Error('Annulé'), { code: 'AC_CANCELLED' });
+        acJobText(partial);
+        acJobStep(10 + Math.round((done / Math.max(total, 1)) * 78), `Lecture des images… (${done}/${total})`);
+      }, (b, total) => {
+        acJob.label = `Lecture des images — lot ${b + 1}/${total}…`;
+        const txtEl = document.getElementById('acProgTxt');
+        if (txtEl) txtEl.textContent = acJob.label;
+        acPillUpdate();
+      });
+      if (acJob.cancelled) throw Object.assign(new Error('Annulé'), { code: 'AC_CANCELLED' });
+      acJobStep(95, 'Préparation de ton résumé…');
+      acBusy = false;
+      // le texte extrait alimente DIRECTEMENT l'analyse (pas d'écran de
+      // vérification pour les images — flux demandé par le propriétaire)
+      const clean = String(text || '').slice(0, MAX_CONTENT_LENGTH);
+      acText = clean;
+      acResumeQid = acJob.qid || null;
+      const keepCtx = acJob.ctx || null;
+      acJobEnd('Lecture terminée');
+      __acOpenCtx = keepCtx;
+      await submitAutoAdd();
+    } catch (e) {
+      acBusy = false;
+      acJobStop();
+      if (e.code !== 'AC_CANCELLED') {
+        acSnd('err');
+        showToast(window.ARVX_AI?.errMessage ? window.ARVX_AI.errMessage(e?.code || '') : (e.message || 'Résumé impossible'), 'error', 5000);
+        showModeChoice();
+      }
+    }
   }
 
   // ═══ Mode PDF — texte natif, sinon OCR des pages ═══
   // ✅ v8.39 — LIMITE 7 Mo demandée par le propriétaire : au-delà, message
   // clair (pas de compression silencieuse) ; en dessous, extraction fiable.
   const PDF_MAX_BYTES = 7 * 1024 * 1024;
+  const AC_PDF_THUMB_LIMIT = 50; // aperçu limité aux 50 premières pages (la sélection reste ≤ 10)
+
   function startPdfPicker() {
     acMode = 'pdf';
     const input = document.createElement('input');
@@ -7915,62 +8197,184 @@ function openAddCourseModal(context) {
       if (!file) { showModeChoice(); return; }
       if (file.size > PDF_MAX_BYTES) {
         const mb = (file.size / (1024 * 1024)).toFixed(1).replace('.', ',');
+        acSnd('err');
         showToast(`PDF trop volumineux (${mb} Mo) — la taille maximale est 7 Mo. Choisis un PDF plus léger.`, 'error', 6000);
         showModeChoice();
         return;
       }
-      acBusy = true;
-      acBody.innerHTML = acProgressScreenHtml('Lecture du PDF…');
-
-      const myToken = ++acJob.seq;
-      acJob.modalToken = myToken;
-      acJobBegin('pdf', `Extraction du PDF (${(file.size / (1024 * 1024)).toFixed(1).replace('.', ',')} Mo)`);
-      try {
-        let text = '';
-        // étapes réellement finies → pourcentage fiable :
-        // parse 1-8 % · couche texte 8-70 % · rendu scanné 8-30 % · OCR 30-92 %
-        const res = await acExtractPdfText(file, (p, total, all) => {
-          if (acJob.cancelled) throw Object.assign(new Error('Annulé'), { code: 'AC_CANCELLED' });
-          acJobStep(8 + Math.round((p / Math.max(total, 1)) * 62), `Extraction du texte — page ${p}/${total}${all > total ? ` (sur ${all})` : ''}…`);
-        });
-        if (res.scanned) {
-          // PDF scanné : pages rendues en images → OCR (kit IA, 10 pages max — v8.39)
-          if (!window.ARVX_AI) throw new Error('Service indisponible.');
-          acJobStep(10, 'PDF scanné — rendu des pages…');
-          const pages = await window.ARVX_AI.pdfToImages(file, { maxPages: 10, scale: 1.6, onProgress: (p, n) => {
-            if (acJob.cancelled) throw Object.assign(new Error('Annulé'), { code: 'AC_CANCELLED' });
-            acJobStep(10 + Math.round((p / Math.max(n, 1)) * 20), `Rendu page ${p}/${n}…`);
-          } });
-          text = await acOcrImages(pages, (done, total, partial) => {
-            if (acJob.cancelled) throw Object.assign(new Error('Annulé'), { code: 'AC_CANCELLED' });
-            acJobText(partial);
-            acJobStep(30 + Math.round((done / Math.max(total, 1)) * 62), `Lecture des pages… (${done}/${total})`);
-          }, (b, total) => {
-            acJob.label = `Lecture des pages… lot ${b + 1}/${total}`;
-            const txtEl = document.getElementById('acProgTxt');
-            if (txtEl) txtEl.textContent = acJob.label;
-            acPillUpdate();
-          });
-        } else {
-          text = res.text;
-        }
-        if (acJob.cancelled) throw Object.assign(new Error('Annulé'), { code: 'AC_CANCELLED' });
-        acJobStep(95, 'Assemblage du texte…');
-        acBusy = false;
-        const ok = acFinishExtraction(text, 'PDF');
-        if (ok && text && String(text).trim().length > 0 && text.length > MAX_CONTENT_LENGTH) {
-          showToast(`Extrait ramené à ${MAX_CONTENT_LENGTH} caractères — le reste peut être ajouté en une 2ᵉ section`, 'info', 5000);
-        }
-      } catch (e) {
-        acBusy = false;
-        acJobStop();
-        if (e.code !== 'AC_CANCELLED') {
-          showToast(e.message || 'Extraction impossible', 'error', 5000);
-          showModeChoice();
-        }
-      }
+      openPdfPagePicker(file);
     }, { once: true });
     setTimeout(() => input.click(), 50);
+  }
+
+  /* ✅ v10.15 — SÉLECTEUR DE PAGES (demande propriétaire : « lorsque
+     l'utilisateur appuie sur son PDF il a la capacité de choisir quelles
+     sont les pages qu'il aimerait résumer — il sélectionne les pages, on
+     limite à 10, une fois les pages sélectionnées elles sont téléversées
+     puis il continue les étapes »). Vignettes cochables + compteur 0/10 +
+     bouton « Tout sélectionner » (si ≤ 10 pages) + bouton « Effacer ». */
+  async function openPdfPagePicker(file) {
+    acMode = 'pdf';
+    acBusy = true;
+    acBody.innerHTML = acProgressScreenHtml('Lecture du PDF…');
+    let lib, pdf;
+    try {
+      lib = await acEnsurePdfJs();
+      pdf = await lib.getDocument({ data: await file.arrayBuffer() }).promise;
+    } catch (e) {
+      acBusy = false;
+      acSnd('err');
+      showToast('Impossible de lire ce PDF — essaie un autre fichier.', 'error', 5000);
+      showModeChoice();
+      return;
+    }
+    const numPages = pdf.numPages;
+    const thumbCount = Math.min(numPages, AC_PDF_THUMB_LIMIT);
+    const selected = new Set();
+
+    acBody.innerHTML = `
+      <div class="verify-stage">
+        <button type="button" class="mode-back" id="acBackBtn"><i class="fas fa-arrow-left"></i> Changer de mode</button>
+        <div class="form-label" style="text-align:center;"><i class="fas fa-file-pdf"></i> ${escapeHtml(file.name || 'Ton PDF')} — ${numPages} page${numPages > 1 ? 's' : ''}</div>
+        <div class="ac-pdf-count">Sélectionne les pages à résumer : <b id="acPdfCount">0 / ${AC_MAX_PAGES}</b></div>
+        <div class="ac-pdf-grid" id="acPdfGrid"></div>
+        ${numPages > AC_PDF_THUMB_LIMIT ? `<div class="extract-note">Aperçu limité aux ${AC_PDF_THUMB_LIMIT} premières pages.</div>` : ''}
+        <div style="display:flex;gap:8px;">
+          ${numPages <= AC_MAX_PAGES ? `<button type="button" class="btn-full secondary" id="acPdfAll"><span class="btn-icon"><i class="fas fa-check-double"></i></span><span class="btn-text">Tout sélectionner</span></button>` : ''}
+          <button type="button" class="btn-full secondary" id="acPdfNone"><span class="btn-icon"><i class="fas fa-eraser"></i></span><span class="btn-text">Effacer</span></button>
+        </div>
+        <button class="btn-full primary" id="acPdfGo" disabled>
+          <span class="btn-icon"><i class="fas fa-cloud-arrow-up"></i></span>
+          <span class="btn-text" id="acPdfGoTxt">Téléverser les pages sélectionnées</span>
+          <span class="spinner"></span>
+        </button>
+      </div>
+    `;
+    $('acBackBtn').addEventListener('click', () => { acBusy = false; showModeChoice(); });
+
+    const grid = $('acPdfGrid');
+    const countEl = $('acPdfCount');
+    const goBtn = $('acPdfGo');
+    const goTxt = $('acPdfGoTxt');
+    const refresh = () => {
+      countEl.textContent = `${selected.size} / ${AC_MAX_PAGES}`;
+      goBtn.disabled = selected.size === 0;
+      goTxt.textContent = selected.size > 0
+        ? `Téléverser ${selected.size} page${selected.size > 1 ? 's' : ''} et continuer`
+        : 'Téléverser les pages sélectionnées';
+    };
+    const togglePage = (n) => {
+      if (selected.has(n)) { selected.delete(n); acSnd('tick'); }
+      else if (selected.size >= AC_MAX_PAGES) {
+        acSnd('err');
+        showToast(`Maximum ${AC_MAX_PAGES} pages par résumé — décoche une page pour changer`, 'info', 3800);
+        return;
+      } else { selected.add(n); acSnd('tick'); }
+      const cell = grid.querySelector(`[data-page="${n}"]`);
+      if (cell) cell.classList.toggle('sel', selected.has(n));
+      refresh();
+    };
+
+    // Vignettes rendues une à une (progression visible, jamais d'écran figé)
+    const scale = 0.35;
+    for (let p = 1; p <= thumbCount; p++) {
+      try {
+        const page = await pdf.getPage(p);
+        const vp = page.getViewport({ scale });
+        const cv = document.createElement('canvas');
+        cv.width = Math.round(vp.width); cv.height = Math.round(vp.height);
+        await page.render({ canvasContext: cv.getContext('2d'), viewport: vp }).promise;
+        const cell = document.createElement('button');
+        cell.type = 'button';
+        cell.className = 'ac-pdf-page';
+        cell.dataset.page = String(p);
+        cell.style.animationDelay = `${Math.min(0.3, p * 0.015)}s`;
+        cell.setAttribute('aria-label', `Page ${p}`);
+        cell.innerHTML = `<span class="ac-pdf-num">${p}</span><span class="ac-pdf-check"><i class="fas fa-check"></i></span>`;
+        cell.appendChild(cv);
+        cell.addEventListener('click', () => togglePage(p));
+        grid.appendChild(cell);
+      } catch (e) { /* vignette impossible : page sautée */ }
+    }
+    acBusy = false;
+
+    const allBtn = $('acPdfAll');
+    if (allBtn) allBtn.addEventListener('click', () => {
+      selected.clear();
+      for (let p = 1; p <= Math.min(numPages, AC_MAX_PAGES); p++) selected.add(p);
+      grid.querySelectorAll('.ac-pdf-page').forEach((c) => c.classList.toggle('sel', selected.has(Number(c.dataset.page))));
+      acSnd('good');
+      refresh();
+    });
+    $('acPdfNone').addEventListener('click', () => {
+      selected.clear();
+      grid.querySelectorAll('.ac-pdf-page').forEach((c) => c.classList.remove('sel'));
+      acSnd('tick');
+      refresh();
+    });
+    goBtn.addEventListener('click', () => {
+      if (selected.size === 0) return;
+      acSnd('click');
+      runPdfExtraction(file, [...selected].sort((a, b) => a - b));
+    });
+    refresh();
+  }
+
+  // ✅ v10.15 — TÉLVERSEMENT DES PAGES CHOISIES : extraction du texte (ou OCR
+  // si scan) UNIQUEMENT sur les pages cochées, puis vérification du texte.
+  async function runPdfExtraction(file, pages) {
+    if (acBusy || acJob.active) return;
+    acBusy = true;
+    acBody.innerHTML = acProgressScreenHtml(`Téléversement de ${pages.length} page${pages.length > 1 ? 's' : ''}…`);
+    const myToken = ++acJob.seq;
+    acJob.modalToken = myToken;
+    acJobBegin('pdf', `Téléversement de ${pages.length} page${pages.length > 1 ? 's' : ''}`);
+    try {
+      let text = '';
+      // étapes réellement finies → pourcentage fiable :
+      // couche texte 8-70 % · rendu scanné 10-30 % · OCR 30-92 %
+      const res = await acExtractPdfText(file, (p, total, all) => {
+        if (acJob.cancelled) throw Object.assign(new Error('Annulé'), { code: 'AC_CANCELLED' });
+        acJobStep(8 + Math.round((p / Math.max(total, 1)) * 62), `Lecture de la page ${p}/${total}…`);
+      }, pages);
+      if (res.scanned) {
+        // PDF scanné : pages rendues en images → OCR (kit IA)
+        if (!window.ARVX_AI) throw new Error('Service indisponible.');
+        acJobStep(10, 'Pages scannées — rendu…');
+        const imgs = await window.ARVX_AI.pdfToImages(file, { pages, scale: 1.6, onProgress: (p, n) => {
+          if (acJob.cancelled) throw Object.assign(new Error('Annulé'), { code: 'AC_CANCELLED' });
+          acJobStep(10 + Math.round((p / Math.max(n, 1)) * 20), `Rendu page ${p}/${n}…`);
+        } });
+        text = await acOcrImages(imgs, (done, total, partial) => {
+          if (acJob.cancelled) throw Object.assign(new Error('Annulé'), { code: 'AC_CANCELLED' });
+          acJobText(partial);
+          acJobStep(30 + Math.round((done / Math.max(total, 1)) * 62), `Lecture des pages… (${done}/${total})`);
+        }, (b, total) => {
+          acJob.label = `Lecture des pages… lot ${b + 1}/${total}`;
+          const txtEl = document.getElementById('acProgTxt');
+          if (txtEl) txtEl.textContent = acJob.label;
+          acPillUpdate();
+        });
+      } else {
+        text = res.text;
+      }
+      if (acJob.cancelled) throw Object.assign(new Error('Annulé'), { code: 'AC_CANCELLED' });
+      acJobStep(95, 'Assemblage du texte…');
+      acBusy = false;
+      if (text && String(text).trim().length > MAX_CONTENT_LENGTH) {
+        text = String(text).slice(0, MAX_CONTENT_LENGTH);
+        showToast(`Extrait ramené à ${MAX_CONTENT_LENGTH} caractères — le reste peut être ajouté en une 2ᵉ section`, 'info', 5000);
+      }
+      acFinishExtraction(text, `PDF — ${pages.length} page${pages.length > 1 ? 's' : ''}`);
+    } catch (e) {
+      acBusy = false;
+      acJobStop();
+      if (e.code !== 'AC_CANCELLED') {
+        acSnd('err');
+        showToast(e.message || 'Extraction impossible', 'error', 5000);
+        showModeChoice();
+      }
+    }
   }
 
   function clampAc(t) { return String(t || '').length > MAX_CONTENT_LENGTH ? String(t).slice(0, MAX_CONTENT_LENGTH) : String(t || ''); }
@@ -8004,8 +8408,8 @@ function openAddCourseModal(context) {
         </button>
         <p class="voice-hint" id="acHint">Appuie et parle — durée illimitée</p>
         <div class="voice-live-wrap" id="acLiveWrap">
-          <textarea class="voice-live" id="acLive" placeholder="Ton texte apparaîtra ici en direct…" maxlength="${MAX_CONTENT_LENGTH}" rows="3"></textarea>
-          <div class="voice-counter" id="acCounter2">0 / ${MAX_CONTENT_LENGTH}</div>
+          <textarea class="voice-live" id="acLive" placeholder="Ton texte apparaîtra ici en direct…" maxlength="${AC_TEXT_MAX_CHARS}" rows="3"></textarea>
+          <div class="voice-counter" id="acCounter2">0 / 4 000 mots</div>
         </div>
         <p class="voice-edit-hint">✏️ Touche ton texte pour corriger les fautes au clavier</p>
         <div class="voice-actions">
@@ -8036,7 +8440,9 @@ function openAddCourseModal(context) {
     let wakeLock = null;
     let capWarned = false;
 
-    const clampMax = (t) => (t.length > MAX_CONTENT_LENGTH ? t.slice(0, MAX_CONTENT_LENGTH) : t);
+    /* ✅ v10.15 — la dictée suit la limite en MOTS (4 000 mots, comme le
+       mode Texte) : plus de cap en caractères qui coupait à 2 500. */
+    const clampMax = (t) => acClampWords(t, AC_MAX_WORDS);
     const flushFinals = () => {
       if (sessionFinals) {
         baseText = clampMax(acMergeNoOverlap(baseText, sessionFinals));
@@ -8063,8 +8469,8 @@ function openAddCourseModal(context) {
         live.value = acText;
         live.scrollTop = live.scrollHeight;
       }
-      counterEl.textContent = `${acText.length} / ${MAX_CONTENT_LENGTH}`;
-      counterEl.classList.toggle('limit', acText.length >= MAX_CONTENT_LENGTH);
+      counterEl.textContent = `${acCountWords(acText).toLocaleString('fr-FR')} / 4 000 mots`;
+      counterEl.classList.toggle('limit', acCountWords(acText) >= AC_MAX_WORDS);
     };
     const updateSubmit = () => {
       $('acSubmitBtn2').disabled = acText.trim().length < MIN_CONTENT_LENGTH;
@@ -8097,12 +8503,12 @@ function openAddCourseModal(context) {
     });
     live.addEventListener('blur', () => liveWrap.classList.remove('editing'));
     live.addEventListener('input', () => {
-      if (live.value.length > MAX_CONTENT_LENGTH) live.value = live.value.slice(0, MAX_CONTENT_LENGTH);
+      if (acCountWords(live.value) > AC_MAX_WORDS) live.value = acClampWords(live.value, AC_MAX_WORDS);
       acText = live.value;
       baseText = acText;
       updateSubmit();
-      counterEl.textContent = `${acText.length} / ${MAX_CONTENT_LENGTH}`;
-      counterEl.classList.toggle('limit', acText.length >= MAX_CONTENT_LENGTH);
+      counterEl.textContent = `${acCountWords(acText).toLocaleString('fr-FR')} / 4 000 mots`;
+      counterEl.classList.toggle('limit', acCountWords(acText) >= AC_MAX_WORDS);
     });
 
     recBtn.addEventListener('click', () => {
@@ -8139,10 +8545,10 @@ function openAddCourseModal(context) {
           const spokenBase = baseText + (sessionFinals ? ' ' + sessionFinals : '');
           interim = acWithoutOverlap(spokenBase, interim);
           const total = spokenBase + (interim ? ' ' + interim : '');
-          if (total.length > MAX_CONTENT_LENGTH) {
-            acText = total.slice(0, MAX_CONTENT_LENGTH);
+          if (acCountWords(total) > AC_MAX_WORDS) {
+            acText = acClampWords(total, AC_MAX_WORDS);
             syncLive(); updateSubmit();
-            if (!capWarned) { capWarned = true; showToast('Limite de 2 500 caractères atteinte — dictée arrêtée', 'info'); }
+            if (!capWarned) { capWarned = true; acSnd('err'); showToast('Limite de 4 000 mots atteinte — dictée arrêtée', 'info'); }
             stopAcDictation();
             syncLive();
             return;
@@ -8204,7 +8610,7 @@ function openAddCourseModal(context) {
     $('acSubmitBtn2').addEventListener('click', submitAutoAdd);
 
     if (acText) { live.value = acText; updateSubmit(); }
-    counterEl.textContent = `${acText.length} / ${MAX_CONTENT_LENGTH}`;
+    counterEl.textContent = `${acCountWords(acText).toLocaleString('fr-FR')} / 4 000 mots`;
   }
 
   // ═══ Soumission — autoAddSection (l'IA classe tout) ═══
@@ -8300,7 +8706,9 @@ function openAddCourseModal(context) {
     acLockSet(true);
     acJobWatchdogArm(4 * 60 * 1000);
     acBody.innerHTML = acAnalysisScreenHtml();
+    __acLastRunningStep = -1; /* ✅ v10.15 — repart du 1er tick d'étape */
     acAnalysisBegin();
+    acSnd('start'); /* ✅ v10.15 — son doux : l'analyse commence */
 
     try {
       let result;
@@ -8369,6 +8777,7 @@ function openAddCourseModal(context) {
       acAnalysisStop();
       acJobStop();
       try { if (window.ARVEXAWakeLock) window.ARVEXAWakeLock.release('analyse'); } catch (err) {}
+      acSnd('err'); /* ✅ v10.15 — son doux d'échec */
       acLockSet(false); // ✅ v8.89 — l'écran se débloque, l'élève relance
       closeModal();
       __isAddCourseModalOpen = false;
@@ -8424,9 +8833,17 @@ async function findDuplicateSection(rawInput) {
   return null;
 }
 function offerExistingSection(dup) {
+  /* ✅ v10.15 — FIX « la modale reste bloquée » (demande propriétaire : « le
+     modèle reste bloqué alors qu'en dessous il y a le pop-up qui dit que le
+     cours est déjà présente ») : on FERME d'abord la modale d'ajout, PUIS on
+     affiche la confirmation. Avant, le popup passait DERRIÈRE la modale
+     (z-index 9999 < 11000) : rien n'était cliquable, l'écran semblait figé.
+     Son doux « pop » : le doublon est reconnu. */
+  acSnd('pop');
+  try { closeModal(); } catch (e) {}
+  __isAddCourseModalOpen = false;
+  try { acPillUpdate(); } catch (e) {}
   const go = () => {
-    try { closeModal(); } catch (e) {}
-    __isAddCourseModalOpen = false;
     if (dup.subject && dup.chapterId && dup.sectionId) {
       navigate('section', { subject: dup.subject, chapterId: dup.chapterId, sectionId: dup.sectionId });
     } else {

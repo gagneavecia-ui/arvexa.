@@ -35,7 +35,11 @@
       background: rgba(0, 0, 0, 0.85);
       
       
-      z-index: 9999;
+      /* ✅ v10.15 — FIX « la modale reste bloquée » : la confirmation DOIT flotter
+         AU-DESSUS de la modale d'ajout (z-index 11000) — avant, le popup « Cours
+         déjà résumé » passait DERRIÈRE et l'écran semblait figé. Sous les toasts
+         (12000) pour que les notifications restent lisibles. */
+      z-index: 11500;
       display: flex;
       align-items: center;
       justify-content: center;

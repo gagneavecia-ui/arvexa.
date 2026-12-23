@@ -222,15 +222,23 @@
     const maxPages = (opts && opts.maxPages) || 4;
     const scale = (opts && opts.scale) || 1.6;
     const onProgress = (opts && opts.onProgress) || null;
+    /* ✅ v10.15 — SÉLECTION DE PAGES (demande propriétaire : « il a la capacité
+       de choisir quelles sont les pages qu'il aimerait résumer ») : opts.pages
+       = tableau de numéros 1-based ; seules ces pages sont rendues. */
+    const pagesOpt = (opts && Array.isArray(opts.pages) && opts.pages.length) ? opts.pages : null;
     let lib;
     try { lib = await loadPdfJs(); } catch (e) { throw new AiError('pdf'); }
     let pdf;
     try {
       pdf = await lib.getDocument({ data: await file.arrayBuffer() }).promise;
     } catch (e) { throw new AiError('pdf'); }
-    const n = Math.min(pdf.numPages, maxPages);
+    const list = pagesOpt
+      ? pagesOpt.map(Number).filter((p) => Number.isInteger(p) && p >= 1 && p <= pdf.numPages)
+      : Array.from({ length: Math.min(pdf.numPages, maxPages) }, (_, i) => i + 1);
+    const n = list.length;
     const out = [];
-    for (let p = 1; p <= n; p++) {
+    for (let i = 0; i < n; i++) {
+      const p = list[i];
       const page = await pdf.getPage(p);
       const vp = page.getViewport({ scale });
       const cv = document.createElement('canvas');

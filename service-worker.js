@@ -46,7 +46,7 @@
 //     rechargement silencieux géré par register-sw.js.
 // ================================================================
 
-let SW_VERSION = 'arvexa-fast-v10.14';
+let SW_VERSION = 'arvexa-fast-v10.15';
 
 const PRECACHE = 'arvexa-precache-v10.14';
 

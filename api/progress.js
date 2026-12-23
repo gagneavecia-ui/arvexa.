@@ -102,7 +102,12 @@ var SUBJECT_INFO = {
   arts:              { label: 'Arts & Musique',     profile: 'general' }
 };
 const MIN_CONTENT_LENGTH = 40;
-const MAX_CONTENT_LENGTH = 2500; // calibré IA : aligné sur le cahier (budget analyse)
+// ✅ v10.15 — LIMITES PAR MODE (demande propriétaire) : texte = 4000 mots
+// (~26 000 caractères), PDF = 10 pages sélectionnées, images = 2 (sans
+// extraction affichée). Le serveur garde un FILET de sécurité généreux
+// (40 000 caractères) : la limite fine est posée côté page Résumé, là où le
+// mode d'ajout est connu. La chaîne IA (6 fournisseurs) absorbe ce volume.
+const MAX_CONTENT_LENGTH = 40000;
 
 const FREE_SECTION_LIMIT = 0; // ✅ v8.78a — plus de quota gratuit mensuel (demande du propriétaire : « il n'y a plus de recharges gratuites par jour ») — la réserve dédiée « résumés » (5 requêtes offertes à l'inscription + packs Marketplace) prend le relais dès la 1ʳᵉ analyse
 // ✅ v8.48a — Vercel HOBBY = plafond RÉEL 60 s par exécution de fonction
@@ -3628,7 +3633,7 @@ function buildFlashCourses(jobs, secSnaps) {
         sectionId: sd.id,
         title: String(sdata.title || 'Section'),
         when,
-        rawInput: String(sdata.rawInput || '').slice(0, 24000)
+        rawInput: String(sdata.rawInput || '').slice(0, 40000) // ✅ v10.15 — aligné sur la nouvelle limite : la détection de doublon compare le texte ENTIÈR (un cours de 4000 mots doit être reconnu)
       });
     });
   });

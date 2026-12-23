@@ -56,17 +56,32 @@ const PAGES = new Set(['resume', 'chat', 'exam', 'flash']);
 const PAGE_FIELD = { resume: 'aiCreditsResume', chat: 'aiCreditsChat', exam: 'aiCreditsExam', flash: 'aiCreditsFlash' };
 
 // ─── Premium : même sémantique que arv.js / exam.js / planner.js ───
+// ✅ v10.16 — ALIGNEMENT sur api/progress.js (audit §9 — cohérence) :
+// l'ancienne version traitait premium:true sans date de fin comme premium
+// MÊME quand subscriptionStatus valait 'pending' ou 'expired' — la page
+// Résumé (progress.js) disait NON là où exam/chat/flash disaient OUI.
+// Or l'activation SasPay écrit TOUJOURS premium:true + subscriptionEndDate
+// ensemble (api/_activation.mjs) : un premium légitime a une date de fin,
+// et les états 'pending'/'expired' sans date ne sont que des reliquats.
+// Le check devient STRICTEMENT identique aux autres pages — il ne peut
+// qu'empêcher une consommation gratuite injustifiée, jamais retirer un
+// abonnement légitime (date future ou statut actif sans date → premium).
 function isPremiumUser(data) {
   if (!data) return false;
+  const status = data.subscriptionStatus || 'none';
+  if (status === 'pending') return false;
+
   const hasPremium =
     data.premium === true ||
     data.isUnlocked === true ||
     data.hasDeposited === true;
+
   let end = null;
   if (data.subscriptionEndDate?.toDate) end = data.subscriptionEndDate.toDate();
   else if (data.subscriptionEndDate?.seconds)
     end = new Date(data.subscriptionEndDate.seconds * 1000);
   if (hasPremium && end) return end.getTime() > Date.now();
+  if (status === 'expired') return false;
   if (hasPremium && !end) return true;
   return false;
 }

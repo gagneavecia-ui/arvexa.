@@ -528,12 +528,35 @@ function rateLimited(ip, action) {
   return recent.length > limit;
 }
 
+// ═══════════════════════════════════════════════════════════════
+// ✅ v10.16 — GARDE DE RÉPONSE UNIQUE (audit P1 — ERR_HTTP_HEADERS_SENT :
+// « Cannot set headers after they are sent to the client », 21 occurrences /
+// 14 utilisateurs / 7 jours). Toute écriture de réponse passe par sendJson /
+// jsonError qui vérifient headersSent ET writableEnded AVANT d'écrire : un
+// traitement tardif (délai 55 s déjà répondu en 503) ne peut plus provoquer
+// de double réponse HTTP.
+// ═══════════════════════════════════════════════════════════════
+function responseAlreadySent(response) {
+  try {
+    return !response || response.headersSent || response.writableEnded;
+  } catch (e) { return true; }
+}
+
+function sendJson(response, status, payload, label) {
+  if (responseAlreadySent(response)) {
+    console.warn(`[PROGRESS] réponse ${status} ignorée (${label || 'sans label'}) — la requête a déjà reçu sa réponse`);
+    return;
+  }
+  try { response.status(status).json(payload); }
+  catch (e) { console.error(`[PROGRESS] échec d'écriture de la réponse (${label || ''}) :`, e.message); }
+}
+
 function jsonError(response, status, error, code) {
-  return response.status(status).json({
+  return sendJson(response, status, {
     success: false,
     error,
     ...(code ? { code } : {})
-  });
+  }, `erreur ${status}`);
 }
 
 function applyCors(request, response) {
@@ -847,9 +870,18 @@ function repairJson(str) {
 function sleepMs(ms) { return new Promise((r) => setTimeout(r, ms)); }
 
 // UN appel (1 modèle, 1 délai) — ne jette jamais, renvoie {ok, ...}.
-async function attemptProviderOnce(provider, model, timeoutMs, { systemPrompt, userPrompt, maxTokens }) {
+async function attemptProviderOnce(provider, model, timeoutMs, { systemPrompt, userPrompt, maxTokens, signal }) {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
+  // ✅ v10.16 — ANNULATION EXTERNE : le signal de la requête (délai 55 s) est
+  // relayé ici — dès que le client a été répondu, le fetch fournisseur en
+  // cours est avorté au lieu de courir en tâche de fond.
+  if (signal && signal.aborted) {
+    clearTimeout(timeout);
+    return { ok: false, status: 0, errMsg: 'requête déjà annulée', kind: 'aborted' };
+  }
+  const onExternalAbort = () => controller.abort();
+  if (signal) signal.addEventListener('abort', onExternalAbort);
   try {
     let rawContent = null;
 
@@ -928,6 +960,14 @@ async function attemptProviderOnce(provider, model, timeoutMs, { systemPrompt, u
       const kind = (status === 401 || status === 403) ? 'auth'
         : (status === 429 || status >= 500) ? 'retryable'
         : (/model/i.test(msg) ? 'modelbad' : 'other');
+      // ✅ v10.16 — RESPECT DE « Retry-After » (audit P1 — tentatives limitées) :
+      // quand le fournisseur annonce une fenêtre longue (≥ 60 s), relire ses
+      // modèles ne sert à rien → « providerblock » fait passer IMMÉDIATEMENT au
+      // fournisseur suivant au lieu de brûler le budget en 429 répétitifs.
+      const raSec = Number(result.headers && result.headers.get ? result.headers.get('retry-after') : null);
+      if (status === 429 && Number.isFinite(raSec) && raSec >= 60) {
+        return { ok: false, status, errMsg: `${msg} (retry-after ${raSec}s)`, kind: 'providerblock', retryAfterMs: Math.round(raSec * 1000) };
+      }
       return { ok: false, status, errMsg: msg, kind };
     }
 
@@ -940,13 +980,17 @@ async function attemptProviderOnce(provider, model, timeoutMs, { systemPrompt, u
     // ✅ v8.48a — finish_reason « length » = sortie COUPÉE (max_tokens atteint)
     return { ok: true, rawContent, status, finishReason: data?.choices?.[0]?.finish_reason || null };
   } catch (err) {
+    const externalAbort = Boolean(signal && signal.aborted);
     return {
       ok: false,
       status: 0,
-      errMsg: err?.name === 'AbortError' ? 'délai dépassé' : (err.message || 'réseau'),
-      kind: 'retryable'
+      errMsg: err?.name === 'AbortError'
+        ? (externalAbort ? 'requête annulée (délai de réponse atteint)' : 'délai dépassé')
+        : (err.message || 'réseau'),
+      kind: externalAbort ? 'aborted' : 'retryable'
     };
   } finally {
+    if (signal) signal.removeEventListener('abort', onExternalAbort);
     clearTimeout(timeout);
   }
 }
@@ -983,7 +1027,7 @@ function parseProviderJson(provider, rawContent) {
   }
 }
 
-async function callProvider(provider, { systemPrompt, userPrompt, maxTokens = 4000, deadline, validate, requireSignature }) {
+async function callProvider(provider, { systemPrompt, userPrompt, maxTokens = 4000, deadline, validate, requireSignature, signal }) {
   // ✅ v8.46b — POLYTAPE 2 PASSES SANS SOMMEIL : les modèles :free d'OpenRouter
   // sont PARTAGÉS entre tous les utilisateurs — la saturation (HTTP 429
   // « temporarily rate-limited upstream ») varie MINUTE PAR MINUTE et revient
@@ -1018,9 +1062,11 @@ async function callProvider(provider, { systemPrompt, userPrompt, maxTokens = 40
   let tokLimit = maxTokens; // grossit si une sortie a été coupée
 
   const tryOne = async (model) => {
+    if (signal && signal.aborted) return 'exhausted'; // ✅ v10.16 — requête déjà répondu
     const remaining = absDeadline - Date.now();
     if (remaining < 4000) return 'exhausted';
-    const res = await attemptProviderOnce(provider, model, Math.min(baseTimeout, remaining), { systemPrompt, userPrompt, maxTokens: tokLimit });
+    const res = await attemptProviderOnce(provider, model, Math.min(baseTimeout, remaining), { systemPrompt, userPrompt, maxTokens: tokLimit, signal });
+    if (signal && signal.aborted) return 'exhausted'; // ✅ v10.16
     if (res.ok) {
       // ✅ v8.48a — troncature officielle du fournisseur : la sortie a atteint
       // le plafond de tokens → JSON forcément incomplet → on AGRANDIT le
@@ -1055,6 +1101,7 @@ async function callProvider(provider, { systemPrompt, userPrompt, maxTokens = 40
       catch (e) { if (!parseErr) parseErr = e; lastMsg = e.message || lastMsg; return 'parse'; } // JSON irréparable → modèle SUIVANT (la roue tourne)
     }
     lastMsg = res.errMsg || `HTTP ${res.status}`;
+    if (res.kind === 'providerblock') return 'providerblock'; // ✅ v10.16 — Retry-After long : fournisseur suivant
     if (res.kind === 'auth') {
       // clé invalide : inutile d'essayer les autres modèles du même fournisseur
       throw new Error(`${provider.name}: ${lastMsg}`);
@@ -1073,15 +1120,20 @@ async function callProvider(provider, { systemPrompt, userPrompt, maxTokens = 40
   };
 
   for (let pass = 0; pass < 2; pass++) {
+    if (signal && signal.aborted) break; // ✅ v10.16
     if (pass === 1 && (!sawRateLimit || absDeadline - Date.now() < 12000)) break;
     for (const model of models) {
       const r = await tryOne(model);
-      if (r === 'exhausted') break;
+      if (r === 'exhausted' || r === 'aborted' || r === 'providerblock') break;
       if (r && r.done) return r.value;
     }
+    if (signal && signal.aborted) break; // ✅ v10.16
     if (Date.now() >= absDeadline) break;
   }
 
+  // ✅ v10.16 — la requête a déjà été répondu (503 à 55 s) : on lève au lieu
+  // de présenter une « réussite tardive » — l'appelant gère le remboursement.
+  if (signal && signal.aborted) throw new Error('requête annulée : délai de réponse atteint');
   if (parseErr) throw parseErr;
   throw new Error(`${provider.name}: ${lastMsg}`);
 }
@@ -1127,7 +1179,7 @@ function distributeTasks(tasks, providers) {
   return Array.from(queues.values());
 }
 
-async function runParallelTasks(tasks, providers, deadline, onTaskDone) {
+async function runParallelTasks(tasks, providers, deadline, onTaskDone, signal) {
   const queues = distributeTasks(tasks, providers);
   const results = new Array(tasks.length).fill(null);
   // Concurrence max par fournisseur : Mistral (payant) accepte 2 requêtes
@@ -1147,7 +1199,7 @@ async function runParallelTasks(tasks, providers, deadline, onTaskDone) {
   // fournisseur UTILISABLE dans l'ordre de préférence donné (capacité libre +
   // non bloqué). Respecte l'ordre de TASK_PROVIDER_PREF pour les replis.
   async function reserveFromPref(prefNames, triedNames) {
-    while (deadline && Date.now() < deadline - 8000) {
+    while (!(signal && signal.aborted) && deadline && Date.now() < deadline - 8000) {
       for (const name of prefNames) {
         if (triedNames.includes(name)) continue;
         const p = providers.find((x) => x.name === name);
@@ -1165,6 +1217,7 @@ async function runParallelTasks(tasks, providers, deadline, onTaskDone) {
         userPrompt: task.userPrompt,
         maxTokens: task.maxTokens,
         deadline,
+        signal, // ✅ v10.16 — annulation requête
         // ✅ v8.48a — TOUTE tâche principale exige la signature de complétion :
         // une sortie coupée (max_tokens, coupure réseau) est rejetée et le
         // relais passe au modèle suivant — jamais de résumé tronqué affiché.
@@ -1173,13 +1226,16 @@ async function runParallelTasks(tasks, providers, deadline, onTaskDone) {
       return value;
     } catch (e) {
       const msg = String(e?.message || '');
-      if (msg.includes('HTTP 429') || /rate limit/i.test(msg) || /quota/i.test(msg)) {
+      if (msg.includes('HTTP 429') || /rate[- ]limit/i.test(msg) || /quota/i.test(msg)) {
         // Quota JOURNALIER épuisé → inutile de retenter avant longtemps.
-        // Quota à la minute → réessayer dans 25 s.
+        // Quota à la minute → réessayer dans 25 s (ou le Retry-After du
+        // fournisseur, borné 10–120 s — ✅ v10.16).
         const daily = /per day|TPD|daily/i.test(msg);
-        const waitMs = daily ? 600000 : 25000;
+        const raMatch = /retry-after (\d+)s/i.exec(msg);
+        const waitMs = daily ? 600000
+          : (raMatch ? Math.min(120000, Math.max(10000, Number(raMatch[1]) * 1000)) : 25000);
         blockedUntil.set(provider.name, Date.now() + waitMs);
-        console.warn(`[FAN-OUT] ${provider.name} en rate-limit (${daily ? 'QUOTIDIEN' : 'minute'}), écarté ${waitMs / 1000} s`);
+        console.warn(`[FAN-OUT] ${provider.name} en rate-limit (${daily ? 'QUOTIDIEN' : 'minute' + (raMatch ? ', retry-after ' + raMatch[1] + 's' : '')}), écarté ${Math.round(waitMs / 1000)} s`);
       } else if (/abort/i.test(msg)) {
         // Fournisseur qui dépasse systématiquement son timeout → petit repos.
         blockedUntil.set(provider.name, Date.now() + 15000);
@@ -1209,6 +1265,7 @@ async function runParallelTasks(tasks, providers, deadline, onTaskDone) {
     finally { release(first); }
 
     for (let attempt = 0; attempt < 2 && !value; attempt++) {
+      if (signal && signal.aborted) break; // ✅ v10.16 — annulation requête
       if (deadline && Date.now() > deadline - 8000) {
         console.warn(`[FAN-OUT] Tâche "${task.name}" : deadline proche, plus de repli`);
         break;
@@ -1229,6 +1286,7 @@ async function runParallelTasks(tasks, providers, deadline, onTaskDone) {
     // sinon Mistral), tant que le deadline le permet.
     if (!value && task.name === 'explanation') {
       for (let retry = 0; retry < 2 && !value; retry++) {
+        if (signal && signal.aborted) break; // ✅ v10.16 — annulation requête
         if (deadline && Date.now() > deadline - 25000) break;
         // ✅ v8.47c — pause 5 s avant chaque relance : la plupart des échecs
         // sont des 429 TPM (8 000 tokens/min chez Groq) — relancer à l'instant
@@ -3713,7 +3771,7 @@ async function getChapter(uid, body) {
   };
 }
 
-async function createSection(uid, body) {
+async function createSection(uid, body, signal) {
   const { subject, chapterId, rawInput } = body;
 
   if (!ALLOWED_SUBJECTS.has(subject)) throw { status: 400, message: 'Matière invalide.' };
@@ -3744,7 +3802,7 @@ async function createSection(uid, body) {
     throw { status: 404, message: 'Chapitre introuvable.' };
   }
 
-  return finalizeSection(uid, { subject, chapterId, chapterRef, trimmed, quota });
+  return finalizeSection(uid, { subject, chapterId, chapterRef, trimmed, quota, signal });
 }
 
 // ✅ v8.38 — validations partagées par createSection ET autoAddSection
@@ -3787,7 +3845,7 @@ async function reportAiJob(uid, patch) {
 // ✅ v8.38 — noyau d'analyse extrait de createSection (comportement IDENTIQUE) :
 // cache partagé → fan-out IA → fusion → écriture Firestore → compteurs.
 // Utilisé par createSection (chapitre choisi) et autoAddSection (chapitre détecté).
-async function finalizeSection(uid, { subject, chapterId, chapterRef, trimmed, quota }) {
+async function finalizeSection(uid, { subject, chapterId, chapterRef, trimmed, quota, signal }) {
   const { FieldValue } = getAdminServices();
 
   const info = SUBJECT_INFO[subject];
@@ -3903,7 +3961,15 @@ async function finalizeSection(uid, { subject, chapterId, chapterRef, trimmed, q
         done: aiDone, total: tasks.length,
         subject, chapterId, subjectLabel
       });
-    });
+    }, signal);
+
+    // ✅ v10.16 — ANTI-TRAITEMENT TARDIF : le client a déjà reçu le 503
+    // DEADLINE_EXCEEDED (garde 55 s) → on refuse toute analyse tardive : le
+    // catch ci-dessous publie le job « failed » et rembourse quota + crédit
+    // UNE seule fois, et aucune écriture Firestore ne part après coup.
+    if (signal && signal.aborted) {
+      throw { status: 503, code: 'DEADLINE_EXCEEDED', message: 'Délai de réponse atteint — analyse annulée.' };
+    }
 
     // Diagnostic renvoyé au client (meta) : fournisseur par tâche + échecs
     results.forEach((r) => {
@@ -3958,29 +4024,49 @@ async function finalizeSection(uid, { subject, chapterId, chapterRef, trimmed, q
                    (Array.isArray(analysis.explanation?.keyFacts) && analysis.explanation.keyFacts.length > 0);
   // ✅ v8.47e — on ne cache qu'une analyse COMPLÈTE (explication + structure)
   const structFull = analysis.structure && typeof analysis.structure === 'object' && Object.keys(analysis.structure).length > 0;
-  if (explReal && explRich && structFull && !analysis.fallback) {
-    await writeAiCache(cacheKey, profile, analysis);
+  // ✅ v10.16 — ÉCHEC RÉEL D'ENREGISTREMENT → REMBOURSEMENT UNIQUE : si une
+  // écriture Firestore échoue (quota, indisponibilité), l'élève n'a PAS sa
+  // section → quota mensuel + crédit résumé sont restitués exactement une
+  // fois, et le job IA passe en « failed ». Chaque chemin d'échec est
+  // exclusif : aucune double restitution n'est possible.
+  let sectionId = null;
+  try {
+    if (explReal && explRich && structFull && !analysis.fallback) {
+      await writeAiCache(cacheKey, profile, analysis);
+    }
+
+    const sectionRef = chapterRef.collection('sections').doc();
+    sectionId = sectionRef.id;
+
+    await sectionRef.set({
+      title: analysis.sectionTitle || analysis.explanation?.sectionTitle || 'Section',
+      rawInput: trimmed,
+      profile,
+      analysis,
+      userNotes: '',
+      createdAt: FieldValue.serverTimestamp(),
+      updatedAt: FieldValue.serverTimestamp()
+    });
+
+    await chapterRef.set({
+      sectionsCount: FieldValue.increment(1),
+      updatedAt: FieldValue.serverTimestamp()
+    }, { merge: true });
+  } catch (writeErr) {
+    await reportAiJob(uid, {
+      status: 'failed', pct: 100, phase: 'analyse',
+      error: String((writeErr && writeErr.message) || 'échec d\'enregistrement').slice(0, 300),
+      subject, chapterId, finishedAt: Date.now()
+    });
+    await releaseSectionEntitlements(uid, quota);
+    throw writeErr;
   }
 
-  const sectionRef = chapterRef.collection('sections').doc();
-  const sectionId = sectionRef.id;
-
-  await sectionRef.set({
-    title: analysis.sectionTitle || analysis.explanation?.sectionTitle || 'Section',
-    rawInput: trimmed,
-    profile,
-    analysis,
-    userNotes: '',
-    createdAt: FieldValue.serverTimestamp(),
-    updatedAt: FieldValue.serverTimestamp()
-  });
-
-  await chapterRef.set({
-    sectionsCount: FieldValue.increment(1),
-    updatedAt: FieldValue.serverTimestamp()
-  }, { merge: true });
-
-  await markDailyActivity(uid, { sectionsCreated: 1 });
+  // ✅ v10.16 — les compteurs d'activité sont best-effort : la section est
+  // déjà enregistrée et payée, une panne de statistique ne doit jamais
+  // transformer un succès en 500 ni déclencher un remboursement injustifié.
+  try { await markDailyActivity(uid, { sectionsCreated: 1 }); }
+  catch (statsErr) { console.warn('[PROGRESS] markDailyActivity failed:', statsErr.message); }
 
   /* ✅ v8.82 — section créée : job terminé avec le LIEN DIRECT vers la
      section (la pop-up « Ton cours est prêt » ouvre exactement cette vue). */
@@ -4053,7 +4139,7 @@ async function getSubjectChapterTitles(uid) {
 // les fournisseurs disponibles jusqu'à une réponse exploitable.
 // ✅ v8.9 — l'IA dit AUSSI si le texte n'est PAS un contenu d'étude (« savoir
 // si c'est un domaine ou juste des écritures qui n'ont rien d'étude »).
-async function classifyLesson(rawInput, chapterMap, providers) {
+async function classifyLesson(rawInput, chapterMap, providers, signal) {
   const SUBJ_LINE = ALLOWED_SUBJECTS_ARRAY.join(', ');
   const SUBJ_LABELS = ALLOWED_SUBJECTS_ARRAY
     .map((k) => `- ${k} = ${SUBJECT_INFO[k].label}`)
@@ -4097,7 +4183,8 @@ async function classifyLesson(rawInput, chapterMap, providers) {
         // échec (« L'IA n'a pas pu identifier la matière » 502 intermittent,
         // observé sur histoire). 900 laisse la place au raisonnement + JSON.
         maxTokens: 900,
-        deadline: Date.now() + 32000
+        deadline: Date.now() + 32000,
+        signal // ✅ v10.16 — annulation requête
       });
       const subject = String(parsed?.subject || '').trim().toLowerCase();
       const chapter = String(parsed?.chapter || '').trim().replace(/^chapitre\s*\d+\s*[:.\-–]?\s*/i, '').slice(0, 100);
@@ -4135,7 +4222,7 @@ async function classifyLesson(rawInput, chapterMap, providers) {
   throw { status: 502, message: 'L\'IA n\'a pas pu identifier la matière de cette leçon. Réessaie dans un instant.', detail: String(lastErr?.message || '').slice(0, 200) };
 }
 
-async function autoAddSection(uid, body) {
+async function autoAddSection(uid, body, signal) {
   const { rawInput } = body;
   const trimmed = validateSectionContent(rawInput);
 
@@ -4160,7 +4247,7 @@ async function autoAddSection(uid, body) {
   await reportAiJob(uid, { status: 'running', phase: 'matiere', pct: 3, done: 0, total: 0, startedAt: Date.now() });
   try {
     const chapterMap = await getSubjectChapterTitles(uid);
-    classification = await classifyLesson(trimmed, chapterMap, providers);
+    classification = await classifyLesson(trimmed, chapterMap, providers, signal);
     chapterMapForMatch = chapterMap;
   } catch (err) {
     await reportAiJob(uid, {
@@ -4231,7 +4318,7 @@ async function autoAddSection(uid, body) {
   }
 
   const result = await finalizeSection(uid, {
-    subject, chapterId, chapterRef, trimmed, quota
+    subject, chapterId, chapterRef, trimmed, quota, signal
   });
 
   // La section peut porter un meilleur titre que la proposition (l'analyse IA
@@ -4564,7 +4651,7 @@ function sanitizeMindmap(raw) {
 // « Générer la carte mentale » qui échouait toujours sur certaines leçons :
 // le 1er fournisseur répondait un JSON de mauvaise forme, sanitize renvoyait
 // null, et AUCUN relais n'avait lieu — échec déterministe à chaque clic).
-async function callExtrasTask(taskName, providers, { systemPrompt, userPrompt, maxTokens, deadline, validate }) {
+async function callExtrasTask(taskName, providers, { systemPrompt, userPrompt, maxTokens, deadline, validate, signal }) {
   // ✅ v8.46c — Groq EN PREMIER : la sonde health.js ?providers=1 DANS le
   // runtime Vercel a prouvé que la clé Groq y est VIVANTE et RAPIDE
   // (openai/gpt-oss-120b → 200 OK en 522 ms) — le « Forbidden » observé hors
@@ -4581,7 +4668,7 @@ async function callExtrasTask(taskName, providers, { systemPrompt, userPrompt, m
     try {
       // ✅ v8.48a — signature de complétion exigée : un QCM ou une carte
       // coupée par max_tokens est rejetée → relais modèle/fournisseur suivant.
-      const data = await callProvider(provider, { systemPrompt, userPrompt, maxTokens, deadline, validate, requireSignature: true });
+      const data = await callProvider(provider, { systemPrompt, userPrompt, maxTokens, deadline, validate, requireSignature: true, signal });
       if (typeof validate === 'function') {
         const ok = validate(data);
         if (!ok) { lastErr = new Error(`${provider.name}: format inutilisable`); console.warn(`[EXTRAS v8.44a] ${taskName} → ${name} JSON de mauvaise forme — relais suivant`); continue; }
@@ -4597,7 +4684,7 @@ async function callExtrasTask(taskName, providers, { systemPrompt, userPrompt, m
 
 const EXTRAS_SYSTEM = 'Tu es un pédagogue expert. Tu réponds UNIQUEMENT en JSON valide, sans texte autour, sans balises de code. JSON en français, correct, exploitable directement.';
 
-async function generateSectionExtras(uid, body) {
+async function generateSectionExtras(uid, body, signal) {
   const parts = Array.isArray(body.parts) ? body.parts.filter((p) => p === 'qcm' || p === 'mindmap') : ['qcm', 'mindmap'];
   if (parts.length === 0) throw { status: 400, message: 'Aucune partie demandée.' };
 
@@ -4684,6 +4771,7 @@ Réponds EXACTEMENT dans ce format (la signature en DERNIER champ est OBLIGATOIR
       // plafond est atteint, callProvider AGRANDIT automatiquement (×1,6).
       maxTokens: 2600,
       deadline,
+      signal, // ✅ v10.16 — annulation requête
       validate: (d) => Boolean(d && Array.isArray(d.qcm) && d.qcm.length >= 2)
     });
     const qcm = sanitizeQcm(qcmData?.qcm);
@@ -4720,6 +4808,7 @@ Réponds EXACTEMENT dans ce format (la signature en DERNIER champ est OBLIGATOIR
       // + carte complète — 3200 tronquait parfois les dernières branches.
       maxTokens: 3800,
       deadline,
+      signal, // ✅ v10.16 — annulation requête
       // ✅ v8.44a — si le JSON est de mauvaise forme → FOURNISSEUR SUIVANT
       // (fini le « Carte mentale illisible » définitif du bouton)
       validate: (d) => {
@@ -5031,26 +5120,40 @@ async function trialStatus(body) {
 // jamais ») : quel que soit ce qui se passe côté IA ou Firestore, la fonction
 // répond TOUJOURS au client avant le maxDuration de Vercel. Si le traitement
 // dépasse 55 s, le client reçoit un 503 JSON propre (jamais plus de spinner).
+// ✅ v10.16 — CYCLE DE VIE COMPLET (audit P1 ERR_HTTP_HEADERS_SENT) :
+//  - la réponse 503 passe par la garde responseAlreadySent (une seule réponse) ;
+//  - un AbortController est armé : à 55 s les fetchs fournisseurs EN COURS
+//    sont avortés → les tâches IA échouent immédiatement, les chemins
+//    d'échec remboursent quota + crédit une seule fois ;
+//  - après le 503, aucun catch/finally ne peut réécrire une réponse (tout
+//    passe par sendJson/jsonError qui vérifient headersSent/writableEnded).
 // ═══════════════════════════════════════════════════════════════
 function armHardDeadline(response, label) {
+  const controller = new AbortController();
   let done = false;
+  // ✅ v10.16 — ARVEXA_DEADLINE_MS : variable de test UNIQUEMENT (suite npm
+  // test) — aucun environnement Vercel ne la définit : production = 55 000 ms.
+  const deadlineMs = Number(process.env.ARVEXA_DEADLINE_MS) || 55000;
   const t = setTimeout(() => {
     done = true;
     try {
-      if (!response.headersSent) {
+      if (!responseAlreadySent(response)) {
         response.status(503).json({
           success: false,
           error: "Le service est très sollicité à cette heure. Réessaie dans quelques instants.",
           code: 'DEADLINE_EXCEEDED',
           retryAfter: 30
         });
-      } else {
-        try { response.end(); } catch (e) {}
       }
     } catch (e) { /* déjà terminé */ }
-  }, 55000);
+    try { controller.abort(); } catch (e2) { /* déjà annulé */ }
+  }, deadlineMs);
   t.unref && t.unref();
-  return () => { if (!done) { done = true; clearTimeout(t); } };
+  return {
+    signal: controller.signal,
+    isAborted: () => done,
+    disarm: () => { if (!done) { done = true; clearTimeout(t); } }
+  };
 }
 
 module.exports = async function handler(request, response) {
@@ -5067,11 +5170,13 @@ module.exports = async function handler(request, response) {
   const action = body.action || '';
 
   // ✅ v8.87 — le garde-fou est armé DÈS l'entrée (toutes actions confondues)
-  const disarmDeadline = armHardDeadline(response, action);
+  // ✅ v10.16 — deadlineGuard expose aussi le signal d'annulation (relais aux
+  // appels IA pour couper les fetchs au moment du 503).
+  const deadlineGuard = armHardDeadline(response, action);
 
   // ✅ Rate limit adaptatif selon l'action (bucket isolé par action — v4.13)
   if (rateLimited(clientIp(request), action)) {
-    disarmDeadline();
+    deadlineGuard.disarm();
     return jsonError(response, 429, 'Service momentanément saturé. Réessaie dans quelques secondes.');
   }
 
@@ -5081,15 +5186,15 @@ module.exports = async function handler(request, response) {
   // 3 sessions/jour/IP (fonction trialStart, plus bas).
   if (action === 'trialStart' || action === 'trialStatus') {
     try {
-      if (action === 'trialStart') return response.status(200).json(await trialStart(request));
-      return response.status(200).json(await trialStatus(body));
+      if (action === 'trialStart') return sendJson(response, 200, await trialStart(request), 'trialStart');
+      return sendJson(response, 200, await trialStatus(body), 'trialStatus');
     } catch (err) {
       const msg = (err && err.message) ? err.message : String(err);
       console.error('[PROGRESS trial]', msg);
       if (msg === 'TRIAL_LIMIT') return jsonError(response, 429, "Tu as déjà utilisé ton essai gratuit aujourd'hui. Crée ton compte pour continuer !", 'TRIAL_LIMIT');
       return jsonError(response, 503, 'Essai momentanément indisponible. Réessaie dans un instant.');
     } finally {
-      disarmDeadline();
+      deadlineGuard.disarm();
     }
   }
 
@@ -5097,12 +5202,12 @@ module.exports = async function handler(request, response) {
   try { user = await verifyFirebaseToken(request); }
   catch (e) {
     console.error('Auth error:', e.message);
-    disarmDeadline();
+    deadlineGuard.disarm();
     return jsonError(response, 503, 'Service temporairement indisponible.');
   }
 
   if (!user) {
-    disarmDeadline();
+    deadlineGuard.disarm();
     return jsonError(response, 401, 'Connexion requise.', 'AUTH_REQUIRED');
   }
 
@@ -5112,25 +5217,28 @@ module.exports = async function handler(request, response) {
 
   try {
     switch (action) {
-      case 'getDashboard':     return response.status(200).json(await getDashboard(uid));
-      case 'getSmartCard':     return response.status(200).json(await getSmartCard(uid));
-      case 'listChapters':     return response.status(200).json(await listChapters(uid, body));
-      case 'listFlashCourses': return response.status(200).json(await listFlashCourses(uid)); /* ✅ v8.83 — Flash Cards ← Résumé */
-      case 'createChapter':    return response.status(200).json(await createChapter(uid, body));
-      case 'getChapter':       return response.status(200).json(await getChapter(uid, body));
-      case 'createSection':    return response.status(200).json(await createSection(uid, body));
-      case 'autoAddSection':   return response.status(200).json(await autoAddSection(uid, body));
-      case 'renameSection':    return response.status(200).json(await renameSection(uid, body));
-      case 'renameChapter':    return response.status(200).json(await renameChapter(uid, body));
-      case 'getSection':       return response.status(200).json(await getSection(uid, body));
-      case 'completeSection':  return response.status(200).json(await completeSection(uid, body));
-      case 'generateSectionExtras': return response.status(200).json(await generateSectionExtras(uid, body));
-      case 'updateNotes':      return response.status(200).json(await updateNotes(uid, body));
-      case 'deleteSection':    return response.status(200).json(await deleteSection(uid, body));
-      case 'deleteChapter':    return response.status(200).json(await deleteChapter(uid, body));
-      case 'getFullLesson':    return response.status(200).json(await getFullLesson(uid, body));
-      case 'trackStudyTime':   return response.status(200).json(await trackStudyTime(uid, body));
-      case 'getMateContact':   return response.status(200).json(await getMateContact(uid, body));
+      /* ✅ v10.16 — toutes les réponses passent par sendJson (garde de réponse
+         unique) ; les 3 actions IA de longue durée reçoivent deadlineGuard.signal
+         pour l'annulation des fetchs fournisseurs à 55 s. */
+      case 'getDashboard':     return sendJson(response, 200, await getDashboard(uid), 'getDashboard');
+      case 'getSmartCard':     return sendJson(response, 200, await getSmartCard(uid), 'getSmartCard');
+      case 'listChapters':     return sendJson(response, 200, await listChapters(uid, body), 'listChapters');
+      case 'listFlashCourses': return sendJson(response, 200, await listFlashCourses(uid), 'listFlashCourses'); /* ✅ v8.83 — Flash Cards ← Résumé */
+      case 'createChapter':    return sendJson(response, 200, await createChapter(uid, body), 'createChapter');
+      case 'getChapter':       return sendJson(response, 200, await getChapter(uid, body), 'getChapter');
+      case 'createSection':    return sendJson(response, 200, await createSection(uid, body, deadlineGuard.signal), 'createSection');
+      case 'autoAddSection':   return sendJson(response, 200, await autoAddSection(uid, body, deadlineGuard.signal), 'autoAddSection');
+      case 'renameSection':    return sendJson(response, 200, await renameSection(uid, body), 'renameSection');
+      case 'renameChapter':    return sendJson(response, 200, await renameChapter(uid, body), 'renameChapter');
+      case 'getSection':       return sendJson(response, 200, await getSection(uid, body), 'getSection');
+      case 'completeSection':  return sendJson(response, 200, await completeSection(uid, body), 'completeSection');
+      case 'generateSectionExtras': return sendJson(response, 200, await generateSectionExtras(uid, body, deadlineGuard.signal), 'generateSectionExtras');
+      case 'updateNotes':      return sendJson(response, 200, await updateNotes(uid, body), 'updateNotes');
+      case 'deleteSection':    return sendJson(response, 200, await deleteSection(uid, body), 'deleteSection');
+      case 'deleteChapter':    return sendJson(response, 200, await deleteChapter(uid, body), 'deleteChapter');
+      case 'getFullLesson':    return sendJson(response, 200, await getFullLesson(uid, body), 'getFullLesson');
+      case 'trackStudyTime':   return sendJson(response, 200, await trackStudyTime(uid, body), 'trackStudyTime');
+      case 'getMateContact':   return sendJson(response, 200, await getMateContact(uid, body), 'getMateContact');
       default:
         return jsonError(response, 400, `Action inconnue : "${action}"`);
     }
@@ -5140,6 +5248,8 @@ module.exports = async function handler(request, response) {
     // d'une 500 générique qui laisse l'élève devant un spinner.
     // ✅ v8.88 — chaque échec quota arme aussi le disjoncteur 10 min : les
     // lectures suivantes servent le dernier bon état sans attaquer Firestore.
+    // ✅ v10.16 — jsonError est garde-fou : si le 503 de deadline est déjà
+    // parti, cette écriture est ignorée (plus jamais ERR_HTTP_HEADERS_SENT).
     if (isFirestoreQuotaError(error) && !error.status) {
       armQuotaBreaker();
       return jsonError(response, 503, "Service très sollicité à cette heure. Réessaie dans quelques minutes, tout revient dès que le calme revient.", 'SERVICE_BUSY');
@@ -5147,7 +5257,7 @@ module.exports = async function handler(request, response) {
     if (error.status) return jsonError(response, error.status, error.message, error.code);
     return jsonError(response, 500, error.message || 'Erreur serveur.');
   } finally {
-    disarmDeadline(); // ✅ v8.87 — désarme le garde-fou quand tout s'est fini normalement
+    deadlineGuard.disarm(); // ✅ v8.87 — désarme le garde-fou quand tout s'est fini normalement
   }
 };
 
@@ -5155,3 +5265,19 @@ module.exports = async function handler(request, response) {
 // l'assignation ci-dessus, jamais lue au build -> le budget IA 48 s
 // serait tue par le timeout par defaut des functions Vercel)
 module.exports.config = { maxDuration: 60 }; // ✅ v8.48a — plafond RÉEL du plan Vercel HOBBY (60 s) : l'ancien 90 était tronqué à 60 par la plateforme, la fonction mourait en plein IA (fetch client sans réponse → « génération qui ne termine jamais »)
+
+// ✅ v10.16 — HOOKS DE TEST (npm test — audit §11) : exposent uniquement des
+// fonctions internes PURES / mécaniques pour la suite node:test. Aucun effet
+// sur le runtime Vercel : le handler par défaut reste le seul export utilisé
+// par la plateforme.
+module.exports._testHooks = {
+  responseAlreadySent,
+  sendJson,
+  jsonError,
+  armHardDeadline,
+  isPremiumUser,
+  isMeaningfulContent,
+  validateSectionContent,
+  sanitizeQcm,
+  sanitizeMindmap
+};

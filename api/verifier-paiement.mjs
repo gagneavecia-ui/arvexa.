@@ -25,11 +25,29 @@ import { initializeApp, cert, getApps } from 'firebase-admin/app';
 import { getFirestore, FieldValue } from 'firebase-admin/firestore';
 import { activateCheckout } from './_activation.mjs';
 import { notifyTelegramBestEffort } from './_telegram.mjs'; /* ✅ v8.69a — alertes rattrapage */
+import crypto from 'crypto'; /* ✅ v10.16 — comparaison sûre du CRON_SECRET */
 
 const SASPAY_BASE = 'https://api.saspay.me/api/v1';
 
 // Statuts SasPay considérés comme payés (session + transaction)
 const PAID_STATUS = new Set(['PAID', 'SUCCESS', 'COMPLETED', 'SUCCESSFUL']);
+
+// ✅ v10.16 — GRÂCE DE CRÉATION : un checkout « creating » peut être en cours
+// (doc pré-écrit avant l'appel SasPay). On lui laisse 60 minutes avant toute
+// clôture — JAMAIS de clôture prématurée d'un paiement légitime.
+const CREATING_GRACE_MS = 60 * 60 * 1000;
+
+// ✅ v10.16 — DÉCISION PURE (exportée pour tests/verifier-paiement.test.mjs) :
+// que faire d'un checkout SANS session SasPay, selon son statut et son âge ?
+//   'wait'                 → rien cette passe (création en cours / trop récent)
+//   'close_creating_stale' → « creating » sans session au-delà de 60 min
+//   'close_stale'          → « pending » sans session au-delà de 7 jours
+export function decideNoSessionAction(status, ageMs) {
+  if (status === 'creating') {
+    return (!ageMs || ageMs < CREATING_GRACE_MS) ? 'wait' : 'close_creating_stale';
+  }
+  return (ageMs && ageMs > 7 * 24 * 60 * 60 * 1000) ? 'close_stale' : 'wait';
+}
 
 let _db = null;
 let _initError = null;
@@ -218,16 +236,36 @@ export default async function handler(req, res) {
    ✅ v8.69a — RESCAN QUOTIDIEN (cron Vercel → GET)
    Même fail-closed que le POST : référence serveur obligatoire, statut
    PAID relu chez SasPay, montant relu et comparé, idempotence totale.
-   CRON_SECRET configurée dans Vercel → exigée en Bearer ; sinon ouvert
-   (aucune donnée client exposée, activations légitimes seulement).
+   ✅ v10.16 — CRON_SECRET OBLIGATOIRE en production (fail-closed) + Bearer
+   comparé en temps constant ; documents « creating » réellement traités
+   (grâce de 60 min avant toute clôture).
    ═══════════════════════════════════════════════════════════════════ */
 const RESCAN_MAX = 50; // garde-fou : jamais plus de 50 checkouts par passage
 
+// ✅ v10.16 — comparaison en temps constant (ne divulgue que la longueur).
+// Exportée pour tests/verifier-paiement.test.mjs.
+export function safeTokenCompare(received, expected) {
+  const a = Buffer.from(String(received || ''));
+  const b = Buffer.from(String(expected || ''));
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
 async function rescanPaiements(req, res) {
   const cronSecret = (process.env.CRON_SECRET || '').trim();
+  const isProduction = process.env.NODE_ENV === 'production' || process.env.VERCEL_ENV === 'production';
+
+  // ✅ v10.16 — FAIL-CLOSED (audit P1) : sans CRON_SECRET en production, le
+  // rescan ne s'exécute JAMAIS — l'ancien comportement (« si présente, alors
+  // exigée ») laissait la route GET appelable sans authentification quand la
+  // variable manquait de l'environnement.
+  if (isProduction && !cronSecret) {
+    console.error('🚫 Rescan refusé : CRON_SECRET absente en production.');
+    return res.status(503).json({ ok: false, error: 'server_config' });
+  }
   if (cronSecret) {
     const auth = String(req.headers.authorization || '');
-    if (auth !== `Bearer ${cronSecret}`) {
+    if (!safeTokenCompare(auth, `Bearer ${cronSecret}`)) {
       return res.status(401).json({ ok: false, error: 'unauthorized' });
     }
   }
@@ -258,16 +296,42 @@ async function rescanPaiements(req, res) {
       const ref = doc.id;
       try {
         const fresh = await doc.ref.get();
-        if (fresh.exists && fresh.data().status !== 'pending') { continue; }
+        const freshStatus = fresh.exists ? String(fresh.data().status || '') : null;
+        /* ✅ v10.16 — CORRECTION « creating » : l'ancien garde
+           (status !== 'pending' → continue) sélectionnait les « creating »
+           dans la requête puis les IGNORAIT un à un. Désormais :
+           - un « creating » avec session SasPay est vérifié normalement ;
+           - un « creating » sans session attend la grâce de 60 min (création
+             encore en cours possible) avant toute clôture — jamais de
+             paiement légitime fermé prématurément. */
+        if (fresh.exists && freshStatus !== 'pending' && freshStatus !== 'creating') { continue; }
 
         const sessionId = pending.saspaySessionId || null;
         if (!sessionId) {
-          // ✅ v8.73a — un checkout SANS session SasPay (ancien format) ne
-          // pourra JAMAIS être vérifié : au-delà de 7 jours on le ferme pour
-          // ne plus gaspiller le budget RESCAN_MAX à chaque passage quotidien
-          // (18+ docs éternellement « pending » constatés le 2026-11-27).
           const createdMs = (pending.createdAt && pending.createdAt.toDate) ? pending.createdAt.toDate().getTime() : 0;
-          if (createdMs && (Date.now() - createdMs) > 7 * 24 * 60 * 60 * 1000) {
+          const ageMs = createdMs ? (Date.now() - createdMs) : 0;
+          const action = decideNoSessionAction(freshStatus, ageMs);
+          if (action === 'close_creating_stale') {
+            // ✅ v10.16 — création restée « creating » sans session au-delà
+            // de la grâce : le checkout n'a jamais pu s'ouvrir (SasPay
+            // injoignable à la création). Clôture TRAÇABLE + alerte Telegram
+            // pour activer manuellement si l'élève a réellement payé.
+            await doc.ref.update({
+              status: 'failed',
+              processedAt: FieldValue.serverTimestamp(),
+              rescanClosedAt: new Date(),
+              closeReason: 'creating_stale_no_session'
+            });
+            failed++;
+            await notifyTelegramBestEffort(`🚨 ARVEXA — RESCAN : checkout « creating » sans session fermé après grâce de 60 min (${ref}). Si l'élève a payé, activer manuellement.`);
+            continue;
+          }
+          if (action === 'close_stale') {
+            // ✅ v8.73a — un checkout « pending » SANS session SasPay (ancien
+            // format) ne pourra JAMAIS être vérifié : au-delà de 7 jours on le
+            // ferme pour ne plus gaspiller le budget RESCAN_MAX à chaque
+            // passage quotidien (18+ docs éternellement « pending » constatés
+            // le 2026-11-27).
             await doc.ref.update({
               status: 'failed',
               processedAt: FieldValue.serverTimestamp(),
@@ -275,9 +339,10 @@ async function rescanPaiements(req, res) {
               closeReason: 'no_session_stale'
             });
             failed++;
-          } else {
-            stillPending++;
+            continue;
           }
+          // action === 'wait' : création en cours ou doc trop récent
+          stillPending++;
           continue;
         }
 

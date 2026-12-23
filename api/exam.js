@@ -213,10 +213,25 @@ function rateLimited(ip, maxRequests, group) {
   return recent.length > limit;
 }
 
+// ✅ v10.16 — GARDE DE RÉPONSE UNIQUE (audit P1 — même mécanisme que
+// api/progress.js) : toute écriture vérifie headersSent/writableEnded AVANT
+// d'écrire ; après le 503 du garde-fou, aucun catch ne peut provoquer
+// « ERR_HTTP_HEADERS_SENT ».
+function responseAlreadySent(response) {
+  try {
+    return !response || response.headersSent || response.writableEnded;
+  } catch (e) { return true; }
+}
+
 function jsonError(response, status, error, code) {
+  if (responseAlreadySent(response)) {
+    console.warn(`[EXAM] réponse ${status} ignorée — la requête a déjà reçu sa réponse`);
+    return;
+  }
   const payload = { success: false, error };
   if (code) payload.code = code;
-  return response.status(status).json(payload);
+  try { return response.status(status).json(payload); }
+  catch (e) { console.error('[EXAM] échec d\'écriture de la réponse :', e.message); }
 }
 
 function applyCors(request, response) {
@@ -500,6 +515,26 @@ function getProviders() {
   if (process.env.MISTRAL_API_KEY) {
     providers.push(
       { name: 'Mistral/' + (process.env.MISTRAL_MODEL || 'open-mistral-nemo'), key: process.env.MISTRAL_API_KEY, endpoint: 'https://api.mistral.ai/v1/chat/completions', model: process.env.MISTRAL_MODEL || 'open-mistral-nemo', jsonMode: false, headers: {} }
+    );
+  }
+  /* ✅ v10.16 — KADO + CLOUDFLARE en repli FINAL de la chaîne épreuves
+     (audit P1 — fiabilisation fournisseurs) : la chaîne exam ne couvrait
+     que des modèles :free Gemini/OpenRouter qui saturent ensemble (vagues
+     « réponse vide » + free-models-per-day constatées). Les deux premiers
+     fournisseurs de la chaîne résumé (clés du propriétaire, gros quota,
+     1,5-6 s sondés) deviennent le filet de sécurité — MÊMES identifiants
+     de modèles que api/progress.js / api/arv.js (rien d'inventé), aucune
+     dépendance payante supplémentaire. Les fournisseurs gratuits restent
+     EN PREMIER : Kado n'est sollicité que si toute la chaîne gratuite a
+     échoué. */
+  if (process.env.KADO_API_KEY) {
+    providers.push(
+      { name: 'Kado', key: process.env.KADO_API_KEY, endpoint: 'https://api.kado.so/v1/chat/completions', model: process.env.KADO_MODEL || 'kado', jsonMode: true, headers: {}, extraBody: { safety_identifier: 'arvexa-school' } }
+    );
+  }
+  if (process.env.CLOUDFLARE_API_KEY && process.env.CLOUDFLARE_ACCOUNT_ID) {
+    providers.push(
+      { name: 'Cloudflare', key: process.env.CLOUDFLARE_API_KEY, endpoint: 'https://api.cloudflare.com/client/v4/accounts/' + process.env.CLOUDFLARE_ACCOUNT_ID + '/ai/v1/chat/completions', model: process.env.CLOUDFLARE_MODEL || '@cf/meta/llama-3.3-70b-instruct-fp8-fast', jsonMode: true, headers: {}, fallbackModels: ['@cf/qwen/qwen3.8-27b', '@cf/mistralai/mistral-small-3.1-24b-instruct'] }
     );
   }
   return providers;
@@ -3768,25 +3803,28 @@ async function examHandler(request, response) {
 
 // ═══════════════════════════════════════════════════════════════
 // ✅ v8.87 — GARDE-FOU ANTI-PENDAGE (page Épreuves) : répond un 503 JSON
-// propre si le traitement n'a pas fini en 82 s (maxDuration 90).
+// propre si le traitement n'a pas fini avant le plateau Vercel.
+// ✅ v10.16 — DÉLAI 55 s + maxDuration 60 (audit §13) : le dépôt a PROUVÉ
+// en direct (v8.48a) que le plan Vercel plafonne les fonctions à 60 s —
+// l'ancien trio « maxDuration 90 + 503 à 82 s » ne pouvait jamais tirer :
+// la plateforme tuait la fonction à 60 s AVANT que le 503 ne parte.
+// Même marge que progress.js : 503 interne à 55 s, plateforme à 60 s.
 // ═══════════════════════════════════════════════════════════════
 function armExamDeadline(response) {
   let done = false;
   const t = setTimeout(() => {
     done = true;
     try {
-      if (!response.headersSent) {
+      if (!responseAlreadySent(response)) {
         response.status(503).json({
           success: false,
           error: "Le service est très sollicité à cette heure. Réessaie dans quelques instants.",
           code: 'DEADLINE_EXCEEDED',
           retryAfter: 30
         });
-      } else {
-        try { response.end(); } catch (e) {}
       }
     } catch (e) { /* déjà terminé */ }
-  }, 82000);
+  }, Number(process.env.ARVEXA_DEADLINE_MS) || 55000);
   t.unref && t.unref();
   return () => { if (!done) { done = true; clearTimeout(t); } };
 }
@@ -3799,6 +3837,24 @@ function isFirestoreQuotaErrorExam(err) {
 }
 
 module.exports = async function handler(request, response) {
+  /* ✅ v10.16 — ENVELOPPE DE RÉPONSE UNIQUE : examHandler écrit directement
+     des 200/429/502 via response.status(...). Si le 503 du garde-fou (55 s)
+     est déjà parti, ces écritures tardives devaient normalement lever
+     ERR_HTTP_HEADERS_SENT — l'enveloppe les absorbe silencieusement, sans
+     modifier les ~15 points d'envoi du handler. */
+  let sent = false;
+  const origStatus = response.status.bind(response);
+  const origEnd = response.end.bind(response);
+  response.status = (code) => {
+    if (sent || responseAlreadySent(response)) {
+      console.warn(`[EXAM] écriture tardive ignorée (HTTP ${code}) — la requête a déjà reçu sa réponse`);
+      return response;
+    }
+    sent = true;
+    return origStatus(code);
+  };
+  response.end = (...a) => { sent = true; return origEnd(...a); };
+
   const disarm = armExamDeadline(response);
   try {
     return await examHandler(request, response);
@@ -3815,7 +3871,9 @@ module.exports = async function handler(request, response) {
 };
 
 // ✅ Config assignée APRÈS module.exports — visible par Vercel AU BUILD (pas seulement au runtime).
-module.exports.config = { maxDuration: 90 };
+// ✅ v10.16 — 60 s = plafond RÉEL du plan (découverte v8.48a) : le 90 était
+// tronqué à 60 par la plateforme et le 503 interne (82 s) ne partait jamais.
+module.exports.config = { maxDuration: 60 };
 
 // ✅ v5.0 — exports internes (tests automatisés uniquement ; inutilisés par Vercel).
 module.exports._internal = {

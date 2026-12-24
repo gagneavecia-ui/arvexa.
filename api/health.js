@@ -21,6 +21,28 @@ export default async function handler(req, res) {
   if (req.method === 'OPTIONS') return res.status(200).end();
   if (req.method !== 'GET') return res.status(405).json({ error: 'Method not allowed' });
 
+  /* ✅ v10.20 — SÉCURITÉ (audit P0) : les sondes ACTIVES du diagnostic ne sont
+     plus appelables par n'importe qui —
+       ?providers=1   dépense réellement des tokens IA chez chaque fournisseur
+       ?fsprobe=1     écrit dans Firestore
+       ?rulesinfo=1   lit la release/ruleset des règles EN PRODUCTION
+       ?oauthtest=1   exerce le flux OAuth serveur
+       ?deployrules=1 DÉPLOIE le ruleset des règles Firestore en production
+     Elles exigent désormais `Authorization: Bearer ${HEALTH_SECRET}`.
+     deployrules est FAIL-CLOSED : sans HEALTH_SECRET configurée dans Vercel,
+     il n'est JAMAIS accessible (avant : un simple GET anonyme redéployait les
+     règles). Le GET de base (booléens de présence) reste public, sans secret. */
+  const HEALTH_SECRET = (process.env.HEALTH_SECRET || '').trim();
+  const urlStr = String(req.url || '');
+  const wantsProbe = ['providers=1', 'fsprobe=1', 'rulesinfo=1', 'oauthtest=1', 'deployrules=1']
+    .some((k) => urlStr.includes(k));
+  if (wantsProbe) {
+    const auth = String(req.headers.authorization || '');
+    if (!HEALTH_SECRET || auth !== `Bearer ${HEALTH_SECRET}`) {
+      return res.status(401).json({ ok: false, error: 'unauthorized_probe' });
+    }
+  }
+
   const checks = {
     firebaseAdminCredentials: !!(process.env.FIREBASE_ADMIN_CREDENTIALS || process.env.FIREBASE_SERVICE_ACCOUNT),
     saspayApiKey: !!process.env.SASPAY_API_KEY,

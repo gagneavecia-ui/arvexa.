@@ -2873,6 +2873,8 @@ function updateConfirmButtonState() {
 // ================================================================
 function openModal() {
   if (!currentUser) {
+    /* ✅ v10.21 — déconnexion passagère : on n'éjecte PAS vers login. */
+    if (window.ARVEXA_SESSION && ARVEXA_SESSION.state === 'loose') { return; }
     window.location.replace('login.html');
     return;
   }
@@ -3138,7 +3140,7 @@ const subscribeManualBtn = document.getElementById('subscribeManualBtn');
 // FLUX AUTOMATIQUE (SasPay)
 // ================================================================
 subscribeAutoBtn.addEventListener('click', async () => {
-  if (!currentUser) { window.location.replace('login.html'); return; }
+  if (!currentUser) { if (window.ARVEXA_SESSION && ARVEXA_SESSION.state === 'loose') return; window.location.replace('login.html'); return; }
 
   subscribeAutoBtn.disabled = true;
   const originalHTML = subscribeAutoBtn.innerHTML;
@@ -3202,7 +3204,7 @@ subscribeAutoBtn.addEventListener('click', async () => {
 
 // ---------- FLUX MANUEL (WhatsApp + QR) ----------
 subscribeManualBtn.addEventListener('click', () => {
-  if (!currentUser) { window.location.replace('login.html'); return; }
+  if (!currentUser) { if (window.ARVEXA_SESSION && ARVEXA_SESSION.state === 'loose') return; window.location.replace('login.html'); return; }
   openModal();
 });
 
@@ -3565,6 +3567,7 @@ console.log('🚀 ARVEXA — Abonnement (harmonisé, code promo retiré)');
 <script type="module" src="./arvexa-confirm.js"></script>
 <script src="arvexa-modal.js" defer></script>
 <script src="arvexa-data.js"></script>
+<script src="arvexa-session-guard.js" defer></script><!-- ✅ v10.21 — ANTI-DÉCONNEXION INVOLONTAIRE : stabilisateur + marqueur + keepalive du jeton -->
   <script>try{ARVData.restore('abonnement')}catch(e){}</script>
   <script src="arvexa-refresh.js" defer></script><!-- ✅ v8.82 — bouton ↻ universel -->
 </body>

@@ -81,8 +81,12 @@ function looksUseless(text) {
 
 /* ✅ v10.19 — recalibrage Gemini (sonde v10.9b du 17/12/2026 :
    gemini-flash-latest / 2.5 / 2.0 répondaient TOUS 404 ; le nom vivant est
-   gemini-3.8-flash). Les anciens noms restent en secours, inoffensifs. */
-const GEMINI_MODELS = ['gemini-3.8-flash', 'gemini-flash-latest', 'gemini-2.5-flash', 'gemini-2.0-flash'];
+   gemini-3.8-flash). Les anciens noms restent en secours, inoffensifs.
+   ✅ v10.21 — flash-lite-latest ajouté en 2ᵉ position : VIVANT et le plus
+   rapide (sonde 23/12/2026 : 200 OK · 867 ms) — sur un OCR de cahier, la
+   cascade gagne une chance réelle de succès dès le 2ᵉ essai au lieu de
+   brûler le budget sur des noms morts. */
+const GEMINI_MODELS = ['gemini-3.8-flash', 'gemini-flash-lite-latest', 'gemini-flash-latest', 'gemini-2.5-flash', 'gemini-2.0-flash'];
 
 /* ✅ v10.19 — Groq vision recalibré (v10.2 : Llama 4 Scout retiré du
 catalogue public en juillet 2026, Maverick en mars 2026 → 404 à chaque OCR).

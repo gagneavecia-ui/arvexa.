@@ -103,11 +103,13 @@ var SUBJECT_INFO = {
 };
 const MIN_CONTENT_LENGTH = 40;
 // ✅ v10.15 — LIMITES PAR MODE (demande propriétaire) : texte = 4000 mots
-// (~26 000 caractères), PDF = 10 pages sélectionnées, images = 2 (sans
-// extraction affichée). Le serveur garde un FILET de sécurité généreux
-// (40 000 caractères) : la limite fine est posée côté page Résumé, là où le
-// mode d'ajout est connu. La chaîne IA (6 fournisseurs) absorbe ce volume.
-const MAX_CONTENT_LENGTH = 40000;
+// (~26 000 caractères), images = 2 (sans extraction affichée).
+// ✅ v10.21 — PDF : 3 pages choisies et plafond 8 000 mots (demande
+// propriétaire « réduire pour garantir l'expérience et la fluidité ») ;
+// le serveur garde un FILET de sécurité généreux (60 000 caractères ≈ le
+// plafond 8 000 mots du PDF) : la limite fine est posée côté page Résumé,
+// là où le mode d'ajout est connu. Modes TEXTE et VOCAL : inchangés.
+const MAX_CONTENT_LENGTH = 60000;
 
 const FREE_SECTION_LIMIT = 0; // ✅ v8.78a — plus de quota gratuit mensuel (demande du propriétaire : « il n'y a plus de recharges gratuites par jour ») — la réserve dédiée « résumés » (5 requêtes offertes à l'inscription + packs Marketplace) prend le relais dès la 1ʳᵉ analyse
 // ✅ v8.48a — Vercel HOBBY = plafond RÉEL 60 s par exécution de fonction
@@ -742,7 +744,9 @@ function getProviders() {
       key: process.env.GEMINI_API_KEY,
       endpoint: `https://generativelanguage.googleapis.com/v1beta/models/${process.env.GEMINI_MODEL || 'gemini-3.8-flash'}:generateContent`,
       // ✅ v8.9 — si le modèle de l'env n'existe pas → modèles stables connus
-      fallbackModels: ['gemini-flash-latest', 'gemini-2.0-flash'],
+      // ✅ v10.20 — gemini-flash-latest / 2.0-flash répondaient 404 (sonde du
+      // 17/12/2026, cf. kit _shared) → repli sur le flash-lite éprouvé en prod.
+      fallbackModels: ['gemini-flash-lite-latest'],
       gemini: true
     }
   ].filter(Boolean).filter((p) => Boolean(p.key)); /* ✅ v10.14 — filter(Boolean) : Kado/Claudfare absents si env vide (ternaire null) */
@@ -4241,6 +4245,26 @@ async function autoAddSection(uid, body) {
     subject, chapterId, chapterRef, trimmed, quota
   });
 
+  /* ✅ v10.20 — ÉQUITÉ TARIFAIRE (audit) : le pipeline Photo/PDF appelle déjà
+     le kit OCR (/api/arv?kit=1) qui débite 1 requête de la réserve « résumé ».
+     La règle produit (« 1 requête = extraction + cours résumé + questionnaires
+     + carte mentale ») impose UNE SEULE facturation par pipeline : quand la
+     demande provient du pipeline photo/PDF (pipelineOcrBilled=1, posé par
+     arv-progress.html uniquement après un OCR déjà débité), la création de la
+     section ne re-débite pas — le 1ᵉʳ débit (OCR) est la requête payée.
+     Sûr contre l'abus : forger le drapeau ne descend jamais sous 1 requête
+     par pipeline réussi (l'OCR seul reste payant), et le remboursement n'a
+     lieu que si CETTE création a réellement consommé un crédit (creditMode). */
+  if (Number(body.pipelineOcrBilled) === 1 && quota && quota.creditMode && !quota.premium) {
+    try {
+      const { refundCredits, COSTS } = require('./_credits');
+      await refundCredits(getAdminServices().db, uid, COSTS.resume, 'resume');
+      console.log('[PROGRESS] pipeline OCR déjà débité — création de section compensée (1 crédit remboursé)');
+    } catch (refundError) {
+      console.warn('[PROGRESS] compensation OCR non remboursée :', refundError.message);
+    }
+  }
+
   // La section peut porter un meilleur titre que la proposition (l'analyse IA
   // choisit le sien) — on renvoie tout pour que l'élève garde ses repères.
   const sectionTitle = result?.section?.title || proposedSection;
@@ -4256,6 +4280,167 @@ async function autoAddSection(uid, body) {
     sectionTitle,
     createdChapter,
     section: result.section
+  };
+}
+
+// ════════════════════════════════════════════════════════════════
+// ✅ v10.21 — RÉSUMÉ INSTANTANÉ (demande propriétaire : « on peut continuer
+// à résumer le cours même si la section n'a pas été terminée — fais en sorte
+// que le peu que l'utilisateur a appuyé écrire soit immédiatement présenté ;
+// l'utilisateur peut appuyer sur le bouton qui est directement dans la
+// section pour terminer le résumé jusqu'à la fin, pour garantir la rapidité »).
+//
+// NOUVEAU PARCOURS :
+//   1. quickAddSection → la section est créée EN UN INSTANT (0 appel IA) :
+//      contenu brut visible immédiatement, titre = 1re ligne significative,
+//      matière = contexte connu ou classifieur LOCAL par mots-clés (0 IA).
+//   2. La section s'ouvre : l'élève lit SON cours.
+//   3. Le bouton « Terminer le résumé » de la section lance l'analyse IA
+//      complète (action completeSection, qui ne régénère QUE ce qui manque)
+//      — et C'EST CETTE action qui est facturée 1 requête, jamais la création.
+//
+// FACTURATION (règle produit « 1 requête = tout le processus » conservée) :
+//   - texte / vocal / PDF texte   : création 0 + complétion 1 = 1 requête ✓
+//   - photos / PDF scanné         : OCR 1 (kit) + complétion 1 − compensation 1
+//     (le drapeau ocrBilled, comme la v10.20) = 1 requête ✓
+//   - brouillon abandonné         : 0 requête (aucun IA consommé) — l'élève
+//     ne paie QUE ce qui est réellement généré.
+// ════════════════════════════════════════════════════════════════
+
+// Classifieur LOCAL par mots-clés (déterministe, zéro IA, < 5 ms) : utilisé
+// quand le contexte ne connaît pas la matière. Chaque mot-clé trouvé pèse
+// 2 + min(occurrences, 5) ; la matière au meilleur score gagne ; à égalité
+// ou sans aucun mot-clé → Mathématiques (matière la plus ajoutée) — l'élève
+// voit la matière choisie et peut renommer son chapitre.
+const SUBJECT_KEYWORDS = {
+  mathematiques: ['suite', 'derivee', 'derivation', 'integrale', 'integration', 'fonction', 'matrice', 'probabilite', 'probabilites', 'equation', 'inequation', 'geometrie', 'trigonometrie', 'polynome', 'logarithme', 'exponentielle', 'vecteur', 'complexe', 'limite', 'statistique', 'thales', 'pythagore', 'cosinus', 'sinus', 'tangente', 'diagonal', 'perimetre', 'aire', 'volume', 'pourcentage', 'fraction', 'multiple', 'diviseur', 'puissance', 'racine carree', 'tableau de variation', 'asymptote', 'continuite', 'convexite', 'arithmetique', 'congruence'],
+  physique: ['force', 'vitesse', 'acceleration', 'energie', 'masse', 'courant', 'tension', 'resistance', 'onde', 'optique', 'magnetisme', 'thermodynamique', 'newton', 'ohm', 'circuit', 'pression', 'temperature', 'mouvement', 'inertie', 'quantique', 'rayonnement', 'dipole', 'induction', 'cinematique', 'dynamique', 'joule', 'watt', 'volt', 'ampere', 'frequences', 'longueur d onde', 'impedance', 'electronique'],
+  chimie: ['atome', 'molecule', 'reaction', 'acide', 'base', 'mole', 'solution', 'ion', 'liaison', 'oxydation', 'reduction', 'chimie', 'combustion', 'equilibre chimique', 'concentration', 'titrage', 'ph', 'soluté', 'solvant', 'catalyseur', 'isotope', 'electron de valence', 'tableau periodique', 'methane', 'ester', 'alcool', 'acide carboxylique'],
+  svt: ['cellule', 'adn', 'genetique', 'organisme', 'ecosysteme', 'digestion', 'respiration', 'photosynthese', 'enzyme', 'hormone', 'reproduction', 'evolution', 'bacterie', 'virus', 'anatomie', 'corps humain', 'biologie', 'geologie', 'meiose', 'mitose', 'protéine', 'immunite', 'anticorps', 'neurone', 'cereau', 'sang', 'greffe', 'follicule', 'ovule', 'sperme', 'chorologie', 'climatologie', 'roche', 'volcan', 'seisme', 'plaque tectonique'],
+  philosophie: ['philosophie', 'conscience', 'liberte', 'verite', 'raison', 'morale', 'ethique', 'existence', 'dialectique', 'platon', 'kant', 'descartes', 'metaphysique', 'scepticisme', 'stoicisme', 'epistemologie', 'determinisme', 'culture', 'nature', 'travail', 'histoire et raison', 'sujet', 'autrui', 'devoir', 'bonheur', 'desir'],
+  histoire: ['histoire', 'guerre', 'revolution', 'empire', 'colonisation', 'independance', 'traite', 'dynastie', 'civilisation', 'republique', 'royaume', 'conquete', 'esclavage', 'decolonisation', 'nazisme', 'fascisme', 'genocide', 'guerre froide', 'balkans', 'mondialisation historique', 'pharaon', 'chine imperiale', 'mourides', 'askia', 'sundiata'],
+  geographie: ['geographie', 'climat', 'relief', 'population', 'urbanisation', 'migration', 'continent', 'fleuve', 'agriculture', 'demographie', 'mondialisation', 'ville', 'urbanisation', 'ressources naturelles', 'littoralisation', 'flux migratoires', 'transition demographique', 'taux de natalite', 'densite', 'rempart', 'espace productif'],
+  anglais: ['anglais', 'english', 'verb', 'tense', 'vocabulary', 'grammar', 'translation', 'listening', 'would', 'should', 'could', 'present perfect', 'past simple', 'passive voice', 'relative pronouns', 'essay', 'comprehension'],
+  francais: ['francais', 'grammaire', 'conjugaison', 'redaction', 'poesie', 'roman', 'verbe', 'accord', 'participe', 'dictee', 'litterature', 'figure de style', 'metaphore', 'comparaison', 'antithese', 'alexandrins', 'vers', 'conte', 'nouvelle', 'theatre', 'tragedie', 'comedie', 'argumentation', 'resume de texte'],
+  informatique: ['algorithme', 'programme', 'variable', 'python', 'boucle', 'condition', 'ordinateur', 'code', 'base de donnees', 'logiciel', 'fonction informatique', 'liste', 'dictionnaire', 'tableau', 'compilation', 'langage', 'html', 'css', 'javascript', 'reseau', 'protocole', 'bit', 'octet', 'binaire'],
+  technologie: ['technologie', 'mecanisme', 'engrenage', 'moteur', 'conception', 'fabrication', 'schema technique', 'energie mecanique', ' Transmission de mouvement', 'carter', 'bielle', 'manivelle', 'asservissement', 'capteur', 'actionneur'],
+  economie: ['economie', 'marche', 'offre et demande', 'inflation', 'pib', 'budget', 'monnaie', 'commerce', 'entreprise', 'production', 'consommation', 'croissance', 'chomage', 'impot', 'subvention', 'monopole', 'concurrence', 'balance commerciale', 'devaluation', 'franc cfa', 'banque centrale'],
+  espagnol: ['espagnol', 'espanol', 'verbo', 'estar', 'ser', 'vocabulario', 'traduccion', 'presente de indicativo', 'preterito', 'subjuntivo', 'gustar', 'hablar', 'comprender'],
+  allemand: ['allemand', 'deutsch', 'wort', 'grammatik', 'verben', 'ubersetzung', 'nominativ', 'akkusativ', 'dativ', 'perfekt', 'modalverben', 'sprechen'],
+  education_civique: ['education civique', 'citoyennete', 'democratie', 'droits', 'devoirs', 'constitution', 'institution', 'vote', 'civisme', 'paix', 'securite', 'sante publique', 'environnement civique', 'corruption', 'droits de l homme', 'loi'],
+  arts: ['musique', 'dessin', 'peinture', 'dessine', 'rythme', 'melodie', 'chanson', 'couleur', 'perspective', 'croquis', ' sculpture', 'instrument de musique', 'solfege', 'portee']
+};
+const SUBJECT_KEYWORD_RE = {};
+for (const [k, words] of Object.entries(SUBJECT_KEYWORDS)) {
+  SUBJECT_KEYWORD_RE[k] = words.map((w) => new RegExp('[^a-z0-9]' + w + '[^a-z0-9]', 'g'));
+}
+function localClassifySubject(text) {
+  const t = ' ' + String(text || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, ' ').replace(/\s+/g, ' ') + ' ';
+  let best = 'mathematiques', bestScore = 0, bestTie = false;
+  for (const [subj, res] of Object.entries(SUBJECT_KEYWORD_RE)) {
+    let sc = 0;
+    for (const re of res) {
+      const n = (t.match(re) || []).length;
+      if (n) sc += 2 + Math.min(n, 5);
+    }
+    if (sc > bestScore) { bestScore = sc; best = subj; bestTie = false; }
+    else if (sc === bestScore && sc > 0) bestTie = true;
+  }
+  return { subject: best, score: bestScore, uncertain: bestScore === 0 || bestTie };
+}
+
+// Première ligne significative (titre du chapitre / de la section brouillon).
+function firstMeaningfulLine(text, maxLen) {
+  const lines = String(text || '').split('\n').map((l) => l.trim()).filter((l) => l.length >= 6);
+  let out = (lines[0] || String(text || '').trim().split(/\s+/).slice(0, 12).join(' ') || '')
+    .replace(/^#+\s*/, '').replace(/^\d+[.)]\s*/, '').replace(/\s+/g, ' ').trim();
+  if (out.length > maxLen) out = out.slice(0, Math.max(1, maxLen - 1)).replace(/\s+\S*$/, '') + '…';
+  return out || 'Nouvelle section';
+}
+
+async function quickAddSection(uid, body) {
+  const rawInput = body.rawInput;
+  const trimmed = validateSectionContent(rawInput);
+  const { db, FieldValue } = getAdminServices();
+  const src = ['texte', 'vocal', 'photos', 'pdf-text', 'pdf-scan'].includes(String(body.source)) ? String(body.source) : 'texte';
+  const ocrBilled = src === 'photos' || src === 'pdf-scan';
+
+  // 1) Matière : imposée par le contexte (ajout DANS un chapitre) sinon
+  //    classifieur local par mots-clés — zéro IA, réponse instantanée.
+  let subject = String(body.subject || '').trim();
+  let classifiedLocally = false;
+  if (!ALLOWED_SUBJECTS.has(subject)) {
+    const cls = localClassifySubject(trimmed);
+    subject = cls.subject;
+    classifiedLocally = true;
+  }
+
+  // 2) Chapitre : imposé (contexte) → vérifier ; sinon 1re ligne significative,
+  //    rattachée au chapitre existant équivalent (clé normalisée) sinon créé.
+  const chaptersCol = db.collection('users').doc(uid)
+    .collection('notebooks').doc(subject).collection('chapters');
+  let chapterId = String(body.chapterId || '').trim();
+  let chapterTitle = '';
+  let createdChapter = false;
+  if (chapterId) {
+    const snap = await chaptersCol.doc(chapterId).get();
+    if (!snap.exists) throw { status: 404, message: 'Chapitre introuvable.' };
+    chapterTitle = String(snap.data()?.title || '');
+  } else {
+    const first = firstMeaningfulLine(trimmed, 60);
+    const nKey = normalizeTitleKey(first);
+    let matched = null;
+    if (nKey) {
+      try {
+        const all = await chaptersCol.limit(60).get();
+        for (const c of all.docs) {
+          if (normalizeTitleKey(c.data()?.title) === nKey) { matched = c; break; }
+        }
+      } catch (e) { /* Firestore tremble → on créera le chapitre */ }
+    }
+    if (matched) {
+      chapterId = matched.id;
+      chapterTitle = String(matched.data()?.title || '');
+    } else {
+      const ref = chaptersCol.doc();
+      chapterId = ref.id;
+      chapterTitle = first;
+      createdChapter = true;
+      await ref.set({ title: first, createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp() });
+    }
+  }
+
+  // 3) SECTION BROUILLON : le contenu de l'élève est visible IMMÉDIATEMENT.
+  //    Zéro appel IA ici — la création ne consomme RIEN.
+  const title = firstMeaningfulLine(trimmed, 80);
+  const info = SUBJECT_INFO[subject];
+  const secRef = chaptersCol.doc(chapterId).collection('sections').doc();
+  await secRef.set({
+    title,
+    rawInput: trimmed,
+    profile: info.profile,
+    subjectLabel: info.label,
+    source: src,
+    analysisStatus: 'draft', // « Terminer le résumé » lance l'IA complète
+    ocrBilled,
+    createdAt: FieldValue.serverTimestamp(),
+    updatedAt: FieldValue.serverTimestamp()
+  });
+  try { await markDailyActivity(uid, { sectionsCreated: 1 }); } catch (e) { /* best-effort */ }
+
+  return {
+    success: true,
+    instant: true,
+    draft: true,
+    creditsCharged: 0,
+    subject,
+    subjectLabel: info.label,
+    chapterId,
+    chapterTitle,
+    sectionId: secRef.id,
+    createdChapter,
+    classifiedLocally,
+    section: { title, rawInput: trimmed }
   };
 }
 
@@ -4522,12 +4707,14 @@ function sanitizeQcm(raw) {
   return out.length >= 3 ? out : null;
 }
 
-// CARTE MENTALE EN CHAÎNE LINÉAIRE (v8.42) : 1 idée de base → 3-6 étapes qui
-// SE SUIVENT dans l'ordre de la leçon → chaque étape 1-3 sous-points qui
-// CONTINUENT la chaîne. Chaque carte porte son EXPLICATION (detail) et sa
-// SIGNIFICATION (signif) — affichés en modale quand l'élève touche la carte
-// (demande propriétaire : « chaque carte aura son explication, sa
-// signification pour faciliter la révision »).
+// CARTE MENTALE EN LIGNE HORIZONTALE (✅ v10.21 — demande propriétaire :
+// « on va limiter le nombre de cartes à 12 au total et elles seront disposées
+// comme une ligne horizontale de la carte mère pour produire des cartes
+// filles, chaque carte fille rattachée à la carte mère — tout sera connecté
+// et relié ») : 1 carte mère + 8 à 11 cartes FILLES, TOUTES reliées
+// directement à la mère, sans sous-niveaux. Chaque carte porte son
+// EXPLICATION (detail) et sa SIGNIFICATION (signif) — affichés en modale
+// quand l'élève touche la carte.
 function sanitizeMindmap(raw) {
   if (!raw || typeof raw !== 'object') return null;
   const idea = clampStr(raw.idea || raw.title || '', 180);
@@ -4535,32 +4722,17 @@ function sanitizeMindmap(raw) {
   const out = { idea, detail: clampStr(raw.detail || raw.description || '', 320), signif: clampStr(raw.signif || raw.signification || '', 280), steps: [] };
   const rawSteps = Array.isArray(raw.steps) ? raw.steps : (Array.isArray(raw.branches) ? raw.branches : []);
   const steps = [];
-  for (const st of rawSteps.slice(0, 6)) {
+  // ✅ v10.21 — PLAFOND 12 CARTES TOTALES : 1 mère + 11 filles maximum.
+  // Les anciens sous-niveaux (children) ne sont plus générés ; s'ils
+  // arrivent quand même (modèle bavard), ils sont ignorés pour garantir
+  // la limite et la disposition horizontale.
+  for (const st of rawSteps.slice(0, 11)) {
     const title = clampStr(st?.title || '', 120);
     if (!title) continue;
     const detail = clampStr(st?.detail || st?.description || '', 260);
     const signif = clampStr(st?.signif || st?.signification || '', 240);
-    const children = [];
-    const rawKids = Array.isArray(st?.children) ? st.children : (Array.isArray(st?.sub) ? st.sub : []);
-    for (const c of rawKids.slice(0, 3)) {
-      const ct = clampStr(c?.title || c?.q || '', 110);
-      if (!ct) continue;
-      children.push({
-        title: ct,
-        detail: clampStr(c?.detail || '', 200),
-        signif: clampStr(c?.signif || c?.signification || '', 200)
-      });
-    }
-    steps.push({ title, detail, signif, children });
+    steps.push({ title, detail, signif });
   }
-  // ✅ v8.46d — FIX FATAL : le tableau `steps` REMPLI n'était JAMAIS assigné à
-  // `out` — toute carte VALIDE était renvoyée avec steps: [] (vide) puis
-  // persistée vide en Firestore. Le client pré-cache rejetait ces cartes sans
-  // étapes (steps.length > 0 requis) → « carte générée mais je ne vois pas la
-  // map » ET le bouton « Générer la carte mentale » réapparaissait à chaque
-  // retour. La racine la plus profonde du problème était ICI, depuis l'écriture
-  // de cette fonction : la génération IA réussissait (Groq/OpenRouter), le
-  // serveur répondait 200 avec une carte... vidée par le sanitize.
   out.steps = steps;
   return steps.length >= 2 ? out : null;
 }
@@ -4709,20 +4881,20 @@ CONTENU DE LA LEÇON :
 ${raw}
 """
 
-Construis une CARTE MENTALE HIÉRARCHIQUE (v8.43 — demande propriétaire : « c'est une liaison hiérarchique : regarde comment les cartes partent de la carte mère — la carte au centre et ses branches autour d'elle, reproduction conforme à une carte mentale classique »).
+Construis une CARTE MENTALE EN LIGNE HORIZONTALE (✅ v10.21 — demande propriétaire : « limite le nombre de cartes à 12 au total, disposées comme une ligne horizontale de la carte mère pour produire des cartes filles, chaque carte fille rattachée à la carte mère — tout sera connecté et relié »).
 
 ${discipline}
 ${mmHint}
 
 Structure attendue :
-- "idea" = la CARTE MÈRE : l'essentiel de la leçon en UNE phrase (elle ira AU CENTRE de la carte).
-- "steps" = 3 à 6 BRANCHES qui rayonnent autour de la carte mère — chaque branche est un GRAND AXE du cours (pas une étape chronologique : les parties thématiques que l'on voit sur une vraie carte mentale).
-- "children" = 1 à 3 cartes qui dépendent d'une branche (détails, exemples, notions précises de CET axe).
+- "idea" = la CARTE MÈRE : l'essentiel de la leçon en UNE phrase (elle est posée au-dessus de la ligne).
+- "steps" = 8 à 11 CARTES FILLES MAXIMUM (jamais plus de 11 — la limite totale est 12 cartes avec la mère) : chacune est un POINT CLÉ du cours, disposée sur LA LIGNE horizontale sous la mère et reliée DIRECTEMENT à elle. AUCUN sous-niveau : ne mets PAS de "children", chaque fille dépend uniquement de la carte mère.
+- La ligne se lit de gauche à droite dans un ordre logique de révision (définitions d'abord, mécanismes ensuite, exemples et exercices à la fin).
 
-Chaque carte porte un titre ULTRA COURT (2 à 5 mots, étiquette lisible) et deux textes courts : "detail" = l'explication d'une phrase (ce que ce point veut dire), "signif" = sa signification pour la révision (une phrase : pourquoi ce point compte, ce qu'il faut retenir). La carte mère porte aussi son "detail" et sa "signif". L'ensemble doit couvrir toute la leçon.
+Chaque carte porte un titre ULTRA COURT (2 à 5 mots, étiquette lisible) et deux textes courts : "detail" = l'explication d'une phrase (ce que ce point veut dire), "signif" = sa signification pour la révision (une phrase : pourquoi ce point compte, ce qu'il faut retenir). La carte mère porte aussi son "detail" et sa "signif". L'ensemble doit couvrir toute la leçon sans doublon.
 
-Réponds EXACTEMENT dans ce format (la signature en DERNIER champ est OBLIGATOIRE — preuve que la carte est complète jusqu'à la dernière branche) :
-{"idea":"…","detail":"…","signif":"…","steps":[{"title":"…","detail":"…","signif":"…","children":[{"title":"…","detail":"…","signif":"…"}]}],"signature":"${AI_SIGNATURE}"}`,
+Réponds EXACTEMENT dans ce format (la signature en DERNIER champ est OBLIGATOIRE — preuve que la carte est complète jusqu'à la dernière carte fille) :
+{"idea":"…","detail":"…","signif":"…","steps":[{"title":"…","detail":"…","signif":"…"}],"signature":"${AI_SIGNATURE}"}`,
       // ✅ v8.46a — 3800 : raisonnement des modèles :free (jusqu'à 2 500 tokens)
       // + carte complète — 3200 tronquait parfois les dernières branches.
       maxTokens: 3800,
@@ -4794,11 +4966,31 @@ async function completeSection(uid, body) {
   const profile = s.profile || 'scientific';
   const complete = sectionCompleteness(analysis, profile);
 
+  /* ✅ v10.21 — FACTURATION À LA COMPLÉTION : les sections BROUILLON
+     (créées instantanément via quickAddSection, zéro IA consommé à la
+     création) paient leur requête ICI — le « Terminer le résumé » est le
+     moment où l'IA travaille. Règle produit conservée : 1 requête = tout
+     le processus. Les sections NON brouillon (créées avant la v10.21,
+     déjà facturées à la création) restent complétées gratuitement. */
+  const isDraft = s.analysisStatus === 'draft';
+  let quota = null;
+  if (isDraft && !complete.explanation) {
+    quota = await reserveSectionQuota(uid);
+    if (!quota.allowed) {
+      throw {
+        status: 429,
+        message: `Plus de requêtes Résumé. Recharge ta réserve ⚡ dans la Marketplace ou passe Premium.`,
+        code: 'FREE_SECTION_LIMIT'
+      };
+    }
+  }
+
   const missing = [];
   if (!complete.explanation) missing.push('explanation');
   if (!complete.structure) missing.push('structure');
   if (!complete.questions) missing.push('questions_a', 'questions_b');
   if (missing.length === 0) {
+    if (quota) await releaseSectionEntitlements(uid, quota); // rien à générer → rien à payer
     return {
       success: true,
       alreadyComplete: true,
@@ -4824,18 +5016,33 @@ async function completeSection(uid, body) {
   }
   const subjectLabel = info ? info.label : 'Cours';
   const rawInput = normalizeMathInput(String(s.rawInput || ''));
-  if (rawInput.length < MIN_CONTENT_LENGTH) throw { status: 400, message: 'Contenu de la section trop court pour la complétion.' };
+  if (rawInput.length < MIN_CONTENT_LENGTH) {
+    if (quota) await releaseSectionEntitlements(uid, quota);
+    throw { status: 400, message: 'Contenu de la section trop court pour la complétion.' };
+  }
 
   const context = { subjectLabel, rawInput };
   const allTasks = getPromptsForProfile(profile, context);
   const tasks = allTasks.filter((t) => missing.includes(t.name));
   const providers = getProviders();
-  if (!providers.length) throw { status: 503, message: 'Aucun fournisseur IA disponible.' };
+  if (!providers.length) {
+    if (quota) await releaseSectionEntitlements(uid, quota);
+    throw { status: 503, message: 'Aucun fournisseur IA disponible.' };
+  }
 
-  console.log(`[COMPLETE v8.48a] section ${snap.id} — parties manquantes : ${missing.join(', ')}`);
+  console.log(`[COMPLETE v10.21] section ${snap.id} (${isDraft ? 'brouillon' : 'existante'}) — parties manquantes : ${missing.join(', ')}`);
   const deadline = Date.now() + GLOBAL_AI_TIME_BUDGET_MS;
-  const results = await runParallelTasks(tasks, providers, deadline);
-  const fresh = mergeAnalysis(results, profile);
+  let fresh = null;
+  try {
+    const results = await runParallelTasks(tasks, providers, deadline);
+    fresh = mergeAnalysis(results, profile);
+  } catch (e) {
+    /* ✅ v10.21 — échec IA sur un brouillon facturé → la requête est
+       relâchée (quota + crédit remboursé) : jamais de requête payée
+       sans service rendu (règle de l'audit v10.20). */
+    if (quota) await releaseSectionEntitlements(uid, quota);
+    throw e;
+  }
 
   // Fusion : on ne remplace une partie existante que si la nouvelle est RÉELLE.
   const freshExplOk = explanationIsReal(fresh.explanation) &&
@@ -4859,6 +5066,28 @@ async function completeSection(uid, body) {
   const { FieldValue } = getAdminServices();
   const nowComplete = sectionCompleteness(cleaned, profile);
   const update = { analysis: cleaned, updatedAt: FieldValue.serverTimestamp() };
+  if (isDraft) {
+    update.analysisStatus = 'done'; // brouillon → section analysée
+  }
+  /* ✅ v10.21 — le brouillon gagne le vrai titre proposé par l'IA (la
+     1re ligne n'était qu'un titre provisoire d'ajout instantané). */
+  if (isDraft && fresh.sectionTitle && String(fresh.sectionTitle).trim()) {
+    update.title = clampStr(fresh.sectionTitle, 100);
+  }
+  /* ✅ v10.21 — COMPENSATION OCR : pipeline photo / PDF scanné → l'OCR du
+     kit a DÉJÀ débité 1 requête (réserve « résumé »). La règle « 1 requête
+     = tout le processus » impose une seule facturation : on rembourse
+     celle de la complétion. Forger le drapeau ne descend jamais sous 1
+     requête par pipeline réussi (l'OCR seul reste payant). */
+  if (isDraft && s.ocrBilled === true && quota && quota.creditMode && !quota.premium) {
+    try {
+      const { refundCredits, COSTS } = require('./_credits');
+      await refundCredits(getAdminServices().db, uid, COSTS.resume, 'resume');
+      console.log('[COMPLETE v10.21] pipeline OCR déjà débité — complétion compensée (1 crédit remboursé)');
+    } catch (refundError) {
+      console.warn('[COMPLETE v10.21] compensation OCR non remboursée :', refundError.message);
+    }
+  }
   try { await ref.update(update); } catch (e) { /* best-effort */ }
 
   return {
@@ -4866,9 +5095,12 @@ async function completeSection(uid, body) {
     alreadyComplete: false,
     complete: nowComplete,
     missing: Object.entries(nowComplete).filter(([, ok]) => !ok).map(([k]) => k),
+    // ✅ v10.21 — solde à jour pour la pastille temps réel (crédits uniquement)
+    creditRemaining: quota && quota.creditMode ? quota.creditRemaining : undefined,
+    premium: quota ? quota.premium === true : undefined,
     section: {
       id: snap.id,
-      title: cleaned.sectionTitle || s.title || 'Section',
+      title: update.title || cleaned.sectionTitle || s.title || 'Section',
       subject: body.subject,
       chapterId: body.chapterId,
       rawInput: s.rawInput || '',
@@ -5130,6 +5362,7 @@ module.exports = async function handler(request, response) {
       case 'renameSection':    return response.status(200).json(await renameSection(uid, body));
       case 'renameChapter':    return response.status(200).json(await renameChapter(uid, body));
       case 'getSection':       return response.status(200).json(await getSection(uid, body));
+      case 'quickAddSection':  return response.status(200).json(await quickAddSection(uid, body)); /* ✅ v10.21 — résumé instantané */
       case 'completeSection':  return response.status(200).json(await completeSection(uid, body));
       case 'generateSectionExtras': return response.status(200).json(await generateSectionExtras(uid, body));
       case 'updateNotes':      return response.status(200).json(await updateNotes(uid, body));

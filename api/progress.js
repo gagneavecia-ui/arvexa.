@@ -2789,11 +2789,16 @@ async function reserveSectionQuota(uid) {
   if (!freeQuota.allowed && !freeQuota.premium) {
     try {
       const { consumeCredits, COSTS } = require('./_credits');
-      const creditResult = await consumeCredits(db, uid, COSTS.resume, 'resume');
+      // ✅ mission — reqId relie le débit à son remboursement (idempotence) ;
+      // poches réellement débitées conservées pour un remboursement exact.
+      const creditResult = await consumeCredits(db, uid, COSTS.resume, 'resume',
+        { reqId: uid.slice(0, 8) + ':' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8) + ':resume', reason: 'section_generation' });
       if (creditResult.allowed) {
         return {
           allowed: true, premium: false, used: freeQuota.used, limit: FREE_SECTION_LIMIT,
-          reserved: false, creditMode: true, creditRemaining: creditResult.remaining
+          reserved: false, creditMode: true, creditRemaining: creditResult.remaining,
+          creditFromPage: creditResult.fromPage, creditFromGlobal: creditResult.fromGlobal,
+          creditReqId: creditResult.reqId
         };
       }
     } catch (creditError) {
@@ -2815,11 +2820,27 @@ async function releaseSectionEntitlements(uid, quota) {
   }
   try {
     if (quota && quota.creditMode) {
-      const { refundCredits, COSTS } = require('./_credits');
-      await refundCredits(getAdminServices().db, uid, COSTS.resume, 'resume');
+      const { refundCredits, COSTS, traceRefundFailure } = require('./_credits');
+      await refundCredits(getAdminServices().db, uid, COSTS.resume, 'resume', {
+        reqId: quota.creditReqId || null,
+        fromPage: quota.creditFromPage,
+        fromGlobal: quota.creditFromGlobal,
+        reason: 'section_failed_or_cached'
+      });
     }
   } catch (err) {
+    // ✅ mission — jamais silencieux : trace persistée pour récupération
     console.warn('[PROGRESS] refund crédit résumés failed:', err.message);
+    try {
+      const { traceRefundFailure } = require('./_credits');
+      await traceRefundFailure(getAdminServices().db, uid, {
+        page: 'resume', amount: COSTS.resume,
+        fromPage: quota ? quota.creditFromPage : 0,
+        fromGlobal: quota ? quota.creditFromGlobal : 0,
+        reqId: quota ? quota.creditReqId : null,
+        reason: 'section_failed_or_cached', error: err.message
+      });
+    } catch (traceErr) {}
   }
 }
 
@@ -5237,7 +5258,29 @@ async function completeSection(uid, body) {
       console.warn('[COMPLETE v10.21] compensation OCR non remboursée :', refundError.message);
     }
   }
-  try { await ref.update(update); } catch (e) { /* best-effort */ }
+  /* ✅ mission — RÈGLE PRODUIT (facturation cohérente) : l'analyse IA a
+     fonctionné mais la sauvegarde Firestore a échoué → la requête n'a RIEN
+     livré de durable : le crédit de complétion est remboursé et l'erreur est
+     REMONTÉE (plus jamais un success:true masquant un échec de sauvegarde). */
+  try {
+    await ref.update(update);
+  } catch (saveError) {
+    if (quota && quota.creditMode && !quota.premium) {
+      try {
+        const { refundCredits, COSTS } = require('./_credits');
+        await refundCredits(getAdminServices().db, uid, COSTS.resume, 'resume', {
+          reqId: quota.creditReqId || null,
+          fromPage: quota.creditFromPage,
+          fromGlobal: quota.creditFromGlobal,
+          reason: 'complete_save_failed'
+        });
+        console.log('[COMPLETE] sauvegarde échouée → crédit complétion remboursé');
+      } catch (refundError) {
+        console.error('[COMPLETE] remboursement après échec de sauvegarde impossible :', refundError.message);
+      }
+    }
+    throw { status: 503, code: 'SECTION_SAVE_FAILED', message: 'Ton résumé est prêt mais la sauvegarde a échoué. Réessaie dans quelques secondes — aucun crédit n\'a été perdu.' };
+  }
 
   return {
     success: true,

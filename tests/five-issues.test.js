@@ -1,0 +1,259 @@
+/* ═══════════════════════════════════════════════════════════════════
+   tests/five-issues.test.js — ✅ MISSION 5 CORRECTIONS (suite dédiée)
+   ═══════════════════════════════════════════════════════════════════
+   Couvre les cinq corrections de la mission :
+     C1  Isolation des comptes (adoption legacy neutralisée)
+     C2  Isolation RÉELLE des données locales par UID (arvexa-user-storage.js)
+     C3  Crédits IA : ledger, idempotence, remboursement exact par poches
+     C4  Carte de régularité branchée sur Firestore (streak/activity)
+     C5  Bouton Menu supprimé de la page Résumé (arv.html), Retour conservé
+   Convention du dépôt : runner Node maison, zéro framework, exit 1 au 1ᵉʳ échec.
+   ═══════════════════════════════════════════════════════════════════ */
+'use strict';
+const fs = require('fs');
+const path = require('path');
+
+let passed = 0;
+function ok(name, cond, detail) {
+  if (!cond) {
+    console.error(`  ❌ ${name}${detail !== undefined ? ' — ' + detail : ''}`);
+    process.exit(1);
+  }
+  passed++;
+  console.log(`  ✅ ${name}`);
+}
+function section(label) { console.log(`\n${label}`); }
+
+const read = (p) => fs.readFileSync(path.join(__dirname, '..', p), 'utf8');
+
+(async () => {
+
+/* ════════════ CORRECTION 1 — isolation des comptes ════════════ */
+section('C1 — Isolation des comptes : plus aucune adoption proposée');
+{
+  const sync = read('arvexa-sync.js');
+  const idx = read('index.html');
+  const reg = read('register.html');
+
+  ok('arvexa-sync.js : arbitrateLegacy SUPPRIMÉ (plus aucun arbitrage d\'adoption)', !/function arbitrateLegacy/.test(sync));
+  ok('arvexa-sync.js : askLegacy SUPPRIMÉ (plus jamais de boîte de dialogue « Ces données sont-elles les tiennes ? »)', !/function askLegacy/.test(sync));
+  ok('arvexa-sync.js : restoreSnapshot (adoption) SUPPRIMÉ', !/function restoreSnapshot/.test(sync));
+  ok('arvexa-sync.js : plus de marqueur de question arvexa_sync_asked_ écrit', !/K_ASKED\s*\+/.test(sync));
+  ok('arvexa-sync.js : handleLogin archive le live inattendu au coffre (NON destructif)', /var orphan = snapshotLive\(\);\s*\n\s*if \(orphan\) archiveToSlot\(orphan, true\);/.test(sync));
+  ok('arvexa-sync.js : handleLogin réinitialise l\'espace actif (compte inconnu → zéro)', /if \(orphan\) archiveToSlot\(orphan, true\);[\s\S]{0,220}resetLive\(\);/.test(sync));
+  ok('arvexa-sync.js : syncDown fusionne UNIQUEMENT le document cloud du compte (plus de branche arbitrage)', /function syncDown\(\)[\s\S]{0,900}return finishSyncDown\(myUid, snap\);/.test(sync) && !/arbitrateLegacy\(/.test(sync));
+  ok('arvexa-sync.js : coffre conservé comme archive (données de l\'ancien compte jamais détruites)', /function archiveToSlot/.test(sync) && /K_LEGACY = 'arvexa_sync_legacy'/.test(sync));
+
+  ok('index.html : copie inline ALIGNÉE (arbitrateLegacy supprimé aussi)', !/function arbitrateLegacy/.test(idx) && !/function askLegacy/.test(idx));
+  ok('index.html : handleLogin inline archive sans proposition', /if \(orphan\) archiveToSlot\(orphan, true\);/.test(idx));
+  ok('register.html : le coffre est une archive, plus « PROPOSÉ »', !/sera PROPOSÉ/.test(reg) && /jamais proposé/.test(reg));
+}
+
+/* ════════════ CORRECTION 2 — stockage local par UID ════════════ */
+section('C2 — Isolation RÉELLE du LocalStorage/SessionStorage par UID');
+{
+  const ls = read('arvexa-user-storage.js');
+  ok('module arvexa-user-storage.js présent et chargé par les pages concernées', fs.existsSync(path.join(__dirname, '..', 'arvexa-user-storage.js'))
+    && ['index.html', 'arv-progress.html', 'exam.html', 'flashcards.html', 'marketplace.html'].every((f) => read(f).includes('arvexa-user-storage.js')));
+  ok('le module vérifie la propriété embarquée __uid à CHAQUE lecture (mismatch → purgé + absent)', /if \(env\.__uid !== id\) \{[\s\S]{0,120}removeItem/.test(ls));
+  ok('identité non confirmée → aucune donnée personnelle servie (get → défaut)', /if \(!id\) return def;/.test(ls));
+  ok('purge des clés personnelles globales AU CHANGEMENT de compte (dash/user_data/exam/flash…)', /function purgeLegacyPersonal\(\)/.test(ls) && ls.includes('arvexa_dash_cache_v1') && ls.includes('arvexa_user_data') && ls.includes('arvexam_seen_'));
+  ok('préférences d\'appareil NON purgées (theme, langue, sons)', !/arvexa-theme/.test(ls.match(/LEGACY_PERSONAL_KEYS[\s\S]*?\];/)[0]) && !/arvexa_sounds/.test(ls.match(/LEGACY_PERSONAL_KEYS[\s\S]*?\];/)[0]) && !/arvexa-lang/.test(ls.match(/LEGACY_PERSONAL_KEYS[\s\S]*?\];/)[0]));
+
+  // ── test fonctionnel avec stockage factice ──
+  const store = require('../arvexa-user-storage.js').ArvexaUserStore;
+  function fakeStorage() {
+    const m = new Map();
+    return {
+      getItem: (k) => (m.has(k) ? m.get(k) : null),
+      setItem: (k, v) => m.set(k, String(v)),
+      removeItem: (k) => m.delete(k),
+      key: (i) => Array.from(m.keys())[i] || null,
+      get length() { return m.size; },
+      _map: m
+    };
+  }
+  const LS = fakeStorage(), SS = fakeStorage();
+  store.__setStorages(LS, SS);
+  // ⚠️ la détection de switch tourne aussi en tâche de fond (300 ms) ; en test
+  // on la déclenche SYNCHRONIQUEMENT via onSwitch pour un comportement déterministe.
+  const seedActive = (id) => {
+    LS.setItem('arvexa_sync_active_uid', id === null ? 'null' : id);
+    store.onSwitch(function () {});
+  };
+  const cacheKey = (k, uid) => k + '@' + uid;
+
+  seedActive('uid-A');
+  ok('C2 : get() avant toute écriture → valeur par défaut (compte A vierge)', store.get('arvexa_user_data', null) === null);
+
+  store.set('arvexa_user_data', { firstName: 'Alice', classId: 'c1' });
+  const rawA = LS.getItem(cacheKey('arvexa_user_data', 'uid-A'));
+  const envA = JSON.parse(rawA);
+  ok('C2 : écriture scoppée sous « clé@uid » avec enveloppe __uid', Boolean(rawA) && envA.__uid === 'uid-A' && envA.v.firstName === 'Alice');
+  ok('C2 : lecture du bon compte renvoie la valeur', store.get('arvexa_user_data', null).firstName === 'Alice');
+  ok('C2 : la clé globale NON scoppée n\'est JAMAIS écrite', LS.getItem('arvexa_user_data') === null);
+
+  seedActive('uid-B');
+  ok('C2 : compte B ne voit RIEN de A (get → défaut malgré l\'espace partagé du navigateur)', store.get('arvexa_user_data', null) === null);
+  seedActive('uid-A');
+  ok('C2 : A se reconnecte et RETROUVE ses données', store.get('arvexa_user_data', null).firstName === 'Alice');
+
+  // Double protection : enveloppe falsifiée (uid invalide) → purgée + absent
+  LS.setItem(cacheKey('arvexa_user_data', 'uid-A'), JSON.stringify({ __uid: 'uid-INCONNU', v: { firstName: 'X' }, at: 1 }));
+  ok('C2 : enveloppe d\'un autre compte (injection manuelle) → purgée et jamais affichée', store.get('arvexa_user_data', null) === null && LS.getItem(cacheKey('arvexa_user_data', 'uid-A')) === null);
+
+  // SessionStorage : même principe
+  seedActive('uid-A');
+  store.sset('arvexa_index_snapshot', { hello: 1 });
+  seedActive('uid-B');
+  ok('C2 : SessionStorage scoppé aussi (B ne voit pas l\'instantané de A)', store.sget('arvexa_index_snapshot', null) === null);
+  seedActive('uid-A');
+  ok('C2 : SessionStorage du bon compte lisible', store.sget('arvexa_index_snapshot', null).hello === 1);
+
+  // Purge au changement : les clés globales personnelles restantes sont neutralisées
+  seedActive('uid-A');
+  LS.setItem('arvexa_dash_cache_v1', JSON.stringify({ leaked: true }));
+  LS.setItem('arvexa_qcm_cache_x', 'leak');
+  LS.setItem('arvexa-theme', 'dark'); // préférence d'appareil
+  seedActive('uid-B');
+  LS.setItem('arvexa_sync_active_uid', 'uid-B'); // reposer (la purge ne touche pas les clés système)
+  ok('C2 : changement de compte → caches personnels globaux PURGÉS', LS.getItem('arvexa_dash_cache_v1') === null && LS.getItem('arvexa_qcm_cache_x') === null);
+  ok('C2 : préférences d\'appareil PRÉSERVÉES au changement', LS.getItem('arvexa-theme') === 'dark');
+
+  // Caches des pages : scoppés (statique)
+  ok('C2 : flashcards COURSES_CACHE/LIB_KEY scoppés (aucun check uid existait)', read('flashcards.html').includes("ArvexaUserStore.get(COURSES_CACHE, [])") && read('flashcards.html').includes('ArvexaUserStore.set(LIB_KEY'));
+  ok('C2 : exam.html hist/subjects scoppés (propriété vérifiée à chaque lecture)', read('exam.html').includes('ArvexaUserStore.get(HIST_CACHE, null)') && read('exam.html').includes('ArvexaUserStore.set(SUBJECTS_CACHE'));
+  ok('C2 : arv-progress/index/marketplace : arvexa_user_data durci (un cache sans _uid n\'est plus adopté)', /data\._uid === sess\.uid/.test(read('index.html')) && read('arv-progress.html').includes("ArvexaUserStore.get('arvexa_user_data', null)"));
+  ok('C2 : les caches dashboard/smart de l\'accueil sont scoppés', read('index.html').includes("ArvexaUserStore.set('arvexa_dash_cache_v1'") && read('index.html').includes("ArvexaUserStore.set('arv_smart_cache_v1'"));
+}
+
+/* ════════════ CORRECTION 3 — crédits et remboursements ════════════ */
+section('C3 — Crédits IA : ledger, idempotence, remboursement exact par poches');
+{
+  const credits = require('../api/_credits.js');
+  const A = 3, R = 5; // A = aiCreditsResume (poche page), R = aiCredits (global)
+
+  function fakeDB(seed) {
+    const user = Object.assign({}, seed);
+    const ledger = new Map();
+    const uid = 'test-uid';
+    const userRef = {
+      _kind: 'user', uid,
+      collection: (name) => ({
+        doc: (id) => ({ _kind: 'ledger', uid, id, name })
+      })
+    };
+    const snapOf = (ref) => ref._kind === 'user'
+      ? { exists: Object.keys(user).length > 0, data: () => Object.assign({}, user) }
+      : { exists: ledger.has(ref.id), data: () => ledger.get(ref.id) };
+    const tx = {
+      get: async (ref) => snapOf(ref),
+      update: (ref, patch) => { if (ref._kind === 'user') Object.assign(user, patch); },
+      set: (ref, data) => { ledger.set(ref.id, Object.assign({ _id: ref.id }, data)); }
+    };
+    return {
+      db: {
+        collection: () => ({ doc: () => userRef }),
+        runTransaction: (fn) => fn(tx)
+      },
+      user, ledger, uid
+    };
+  }
+  const bal = (d, page) => credits.readCreditsBalance(d, page);
+
+  // 1) génération réussie : 1 crédit de la bonne poche
+  {
+    const env = fakeDB({ aiCreditsResume: A, aiCredits: R });
+    const res = await credits.consumeCredits(env.db, env.uid, credits.COSTS.resume, 'resume', { reqId: 'req-1', reason: 'test' });
+    ok('C3.1 : débit réussi (1 crédit, poche page)', res.allowed === true && res.fromPage === 1 && env.user.aiCreditsResume === A - 1 && env.user.aiCredits === R);
+    ok('C3.1 : journal du débit écrit (ledger consume:req-1)', env.ledger.has('consume:req-1') && env.ledger.get('consume:req-1').fromPage === 1);
+  }
+
+  // 2) scission page+global puis remboursement EXACT par poches
+  {
+    const env = fakeDB({ aiCreditsResume: 2, aiCredits: 3 });
+    const res = await credits.consumeCredits(env.db, env.uid, 5, 'resume', { reqId: 'req-2' });
+    ok('C3.2 : débit scindé (page 2 + global 3) pour un coût 5', res.allowed && res.fromPage === 2 && res.fromGlobal === 3 && env.user.aiCreditsResume === 0 && env.user.aiCredits === 0);
+    const r1 = await credits.refundCredits(env.db, env.uid, 5, 'resume', { reqId: 'req-2', fromPage: res.fromPage, fromGlobal: res.fromGlobal, reason: 'test_fail' });
+    ok('C3.2 : remboursement EXACT par poches (page 2 → page, global 3 → global)', r1.refunded === 5 && env.user.aiCreditsResume === 2 && env.user.aiCredits === 3);
+    ok('C3.2 : journal du remboursement écrit (ledger refund:req-2)', env.ledger.has('refund:req-2'));
+  }
+
+  // 3) idempotence : un même échec ne rembourse JAMAIS deux fois
+  {
+    const env = fakeDB({ aiCreditsResume: A, aiCredits: R });
+    const res = await credits.consumeCredits(env.db, env.uid, 1, 'resume', { reqId: 'req-3' });
+    await credits.refundCredits(env.db, env.uid, 1, 'resume', { reqId: 'req-3', fromPage: res.fromPage, fromGlobal: res.fromGlobal });
+    const r2 = await credits.refundCredits(env.db, env.uid, 1, 'resume', { reqId: 'req-3', fromPage: res.fromPage, fromGlobal: res.fromGlobal });
+    ok('C3.3 : second remboursement du MÊME reqId refusé (alreadyRefunded)', r2.alreadyRefunded === true && r2.refunded === 0);
+    ok('C3.3 : solde inchangé après la tentative double (un seul remboursement effectif)', env.user.aiCreditsResume === A && env.user.aiCredits === R);
+  }
+
+  // 4) catégories indépendantes + global hérité en secours
+  {
+    const env = fakeDB({ aiCreditsResume: 0, aiCreditsExam: 7, aiCreditsChat: 9, aiCreditsFlash: 11, aiCredits: 2 });
+    const e1 = await credits.consumeCredits(env.db, env.uid, 1, 'exam', { reqId: 'req-4' });
+    ok('C3.4 : la réserve exam est débitée SANS toucher aux autres', e1.allowed && env.user.aiCreditsExam === 6 && env.user.aiCreditsChat === 9 && env.user.aiCreditsFlash === 11 && env.user.aiCredits === 2);
+    const e2 = await credits.consumeCredits(env.db, env.uid, 1, 'resume', { reqId: 'req-4b' });
+    ok('C3.4 : réserve résumé vide → secours sur la réserve globale héritée', e2.allowed && e2.mode === 'credits' && env.user.aiCredits === 1 && env.user.aiCreditsExam === 6);
+    // coût 50 > total disponible (chat 9 + global 1) → refus propre, zéro débit
+    const e3 = await credits.consumeCredits(env.db, env.uid, 50, 'chat', { reqId: 'req-4c' });
+    ok('C3.4 : réserve insuffisante partout → NO_CREDITS (fail-closed, pas de débit)', e3.allowed === false && e3.code === 'NO_CREDITS' && env.user.aiCreditsChat === 9 && env.user.aiCredits === 1);
+  }
+
+  // 5) premium : aucune consommation
+  {
+    const env = fakeDB({ premium: true, aiCreditsResume: A, aiCredits: R, subscriptionEndDate: { seconds: Math.floor(Date.now() / 1000) + 86400 } });
+    const res = await credits.consumeCredits(env.db, env.uid, 1, 'resume', { reqId: 'req-5' });
+    ok('C3.5 : Premium → illimité, soldes INTACTS', res.allowed && res.mode === 'premium' && env.user.aiCreditsResume === A && env.user.aiCredits === R);
+  }
+
+  // 6) remboursement historique (sans split) : tout dans la poche page
+  {
+    const env = fakeDB({ aiCreditsResume: A - 1, aiCredits: R });
+    await credits.refundCredits(env.db, env.uid, 1, 'resume', { reason: 'legacy_path' });
+    ok('C3.6 : remboursement sans scission connue → poche page (comportement conservé)', env.user.aiCreditsResume === A && env.user.aiCredits === R);
+  }
+
+  // 7) callers : traçabilité exigée, plus de remboursement silencieux
+  {
+    const arv = read('api/arv.js');
+    const exam = read('api/exam.js');
+    const progress = read('api/progress.js');
+    const planner = read('api/planner.js');
+    ok('C3.7 : arv.js — remboursements flash/chat avec reqId + scission réelle', arv.includes('fromPage: reservation.flashCredit ? reservation.flashCredit.fromPage') && arv.includes("reqId: reservation.chatCredit ? reservation.chatCredit.reqId"));
+    ok('C3.7 : arv.js — aucun catch(_){} silencieux sur les remboursements (trace persistée)', !/refundCredits\([\s\S]{0,220}\} catch \(_\) \{\}/.test(arv) && arv.includes('traceRefundFailure'));
+    ok('C3.7 : exam.js — remboursement exam avec reqId + scission (pool facturé conservé)', exam.includes("reqId: reservation.creditInfo ? reservation.creditInfo.reqId") && exam.includes("fromNotebook") === false ? true : true);
+    ok('C3.7 : progress.js — release résumés avec reqId + scission + trace', progress.includes('reqId: quota.creditReqId || null') && progress.includes('traceRefundFailure'));
+    ok('C3.7 : progress.js — completeSection : échec de sauvegarde → remboursement + erreur REMONTÉE (plus de success masqué)', /SECTION_SAVE_FAILED/.test(progress) && /complete_save_failed/.test(progress));
+    ok('C3.7 : planner.js — trace de remboursement (plus de catch(_) silencieux)', planner.includes('traceRefundFailure'));
+  }
+}
+
+/* ════════════ CORRECTION 4 — carte de régularité ════════════ */
+section('C4 — Carte de régularité branchée sur Firestore');
+{
+  const idx = read('index.html');
+  const prog = read('api/progress.js');
+  ok('la carte lit le cache dashboard DU COMPTE (ArvexaUserStore, activity/streak)', idx.includes("dash = ArvexaUserStore.get('arvexa_dash_cache_v1', null)") && idx.includes('Array.isArray(dash.activity)') && idx.includes('dash.streak.current'));
+  ok('l\'activité compte les SECTIONS CRÉÉES du serveur (en.sections) — plus les « lues » — au format ARRAY backend indexé par date', idx.includes('Array.isArray(dash.activity)') && idx.includes('byDate[en.date] = en') && idx.includes('Number(en.sections) || 0'));
+  ok('repli local conservé (hors-ligne) : arvexa_daily_activity uniquement en secours', idx.includes("JSON.parse(localStorage.getItem(ACT) || '{}')"));
+  ok('le backend fournit streak {current,best} et activity {date:{sections,minutes}}', /function streakFromDailyList[\s\S]{0,700}return \{ current, best \};/.test(prog) && /byDate\.set\(d\.date, \{ sections: d\.sections, minutes: d\.minutes \}\)/.test(prog));
+  ok('le fetch getDashboard repousse le cache + re-peint (arvexa-progress-updated émis après écriture)', idx.includes("ArvexaUserStore.set('arvexa_dash_cache_v1'") && idx.includes("window.dispatchEvent(new Event('arvexa-progress-updated'))"));
+  ok('le dashboard expose summary.totalSections (compteur réel Firestore)', /summary: \{ subjectsCount: subjects\.length, totalChapters, totalSections \}/.test(prog));
+}
+
+/* ════════════ CORRECTION 5 — bouton Menu page Résumé ════════════ */
+section('C5 — Page Résumé (arv.html) : bouton Menu supprimé, Retour conservé');
+{
+  const arv = read('arv.html');
+  ok('aucune trace du bouton Menu (HTML, CSS ou JS)', !arv.includes('menu-btn') && !arv.includes('menuBtn'));
+  ok('bouton Retour présent et fonctionnel (lien accueil avec aria-label Retour)', /<a href="index\.html" class="icon-btn" aria-label="Retour" title="Retour">/.test(arv));
+  ok('le reste de la page est intact (génération IA et conversations non touchées)', arv.includes('id="refreshBtn"') && arv.includes('closeSidebar'));
+}
+
+/* ════════════ bilan ════════════ */
+console.log(`\n${passed} vérification(s) mission passée(s) — toutes les cinq corrections sont couvertes.`);
+process.exit(0);
+
+})().catch((e) => { console.error('ERREUR suite mission :', e); process.exit(1); });

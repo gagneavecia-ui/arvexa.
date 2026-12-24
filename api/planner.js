@@ -1032,7 +1032,15 @@ module.exports = async function handler(request, response) {
       plan = buildLocalPlan(aggregated);
       // ⚡ v1.1 — l'IA n'a pas tourné (plan local gratuit) : remboursement des crédits
       if (creditMode) {
-        try { await refundCredits(db, uid, COSTS.planner); } catch (_) {}
+        try {
+          await refundCredits(db, uid, COSTS.planner);
+        } catch (refundErr) {
+          console.error('[PLANNER] remboursement impossible:', refundErr.message);
+          try {
+            const { traceRefundFailure } = require('./_credits');
+            await traceRefundFailure(db, uid, { page: null, amount: COSTS.planner, reason: 'planner_failed', error: refundErr.message });
+          } catch (_) {}
+        }
         creditMode = false;
         creditRemaining = 0;
       }

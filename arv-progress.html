@@ -8,6 +8,7 @@
 <script src="theme.js"></script>
   <script src="arvexa-spa.js"></script><!-- ✅ v8.77a — navigation SPA sans chargement --><script src="arvexa-loading-cap.js" defer></script><script src="arvexa-loader.js" defer></script><script src="wake-lock.js"></script><script src="arvexa-sidebar.js" defer></script><!-- ✅ v8.62a — menu latéral unifié (barre du haut identique partout) --><script src="arvexa-i18n.js" defer></script>
 <script src="arvx-ai.js" defer></script><!-- ✅ v8.38 — kit IA (OCR photos, pages PDF) pour le bouton Ajouter -->
+<script src="arvexa-user-storage.js" defer></script><!-- ✅ mission CORR 2 — isolation des données locales PAR COMPTE -->
 <script src="arvexa-sync.js" defer></script><!-- ✅ v8.0 sync Firebase des progressions (par compte) -->
 <script src="arvexa-streak.js" defer></script><!-- ✅ v8.91 — série 🔥 TEMPS RÉEL (flamme Snapchat du tableau de bord) -->
 <title>ARVEXA — Résumé</title>
@@ -4741,7 +4742,9 @@ function renderTodaySessions() {
 const DASH_CACHE_KEY = 'arvexa_dash_cache_v1';
 function dashCacheRead() {
   try {
-    const v = JSON.parse(localStorage.getItem(DASH_CACHE_KEY) || 'null');
+    /* ✅ mission CORR 2 — cache scoppé par compte (propriété vérifiée à
+       chaque lecture ; un compte entrant ne lit jamais le cache d'un autre). */
+    const v = (window.ArvexaUserStore ? ArvexaUserStore.get(DASH_CACHE_KEY, null) : JSON.parse(localStorage.getItem(DASH_CACHE_KEY) || 'null'));
     if (!(v && typeof v === 'object')) return null;
     /* ✅ v8.63a — GARDE ANTI-CROISEMENT : un cache d'un AUTRE compte n'est
        jamais adopté (réalisations = Firebase uniquement). */
@@ -4974,7 +4977,7 @@ async function buildDashboardClient(uid) {
   let prev = null;
   try {
     const c = dashCacheRead();
-    if (c && (!c._uid || c._uid === uid)) prev = c;
+    if (c && c._uid === uid) prev = c; /* ✅ mission CORR 2 — durci : cache sans propriétaire = jamais adopté */
   } catch (e) {}
   return {
     success: true,
@@ -4995,7 +4998,7 @@ async function renderNotebooksView() {
   const el = $('view-notebooks');
   // ✅ M1 — drapeau frais : posé par la création (même session de page) OU
   // retrouvé dans sessionStorage (après rechargement) → lecture sans cache.
-  try { if (!__dashFreshNeeded && sessionStorage.getItem('arvexa_dash_fresh_at')) __dashFreshNeeded = true; } catch (e0) {}
+  try { if (!__dashFreshNeeded && ArvexaUserStore.sget('arvexa_dash_fresh_at', null)) __dashFreshNeeded = true; } catch (e0) {}
   // ✅ M1 — juste après une création instantanée : PAS de peinture du cache
   // local (il ne contient pas encore la nouvelle section) → la lecture serveur
   // est faite SANS cache (noCache:true) puis peinte. Navigations ordinaires :
@@ -5013,7 +5016,7 @@ async function renderNotebooksView() {
     data = await callApi('getDashboard', __dashFreshNeeded ? { noCache: true } : {});
     if (__dashFreshNeeded) {
       __dashFreshNeeded = false;
-      try { sessionStorage.removeItem('arvexa_dash_fresh_at'); } catch (e0) {}
+      try { ArvexaUserStore.sremove('arvexa_dash_fresh_at'); } catch (e0) {}
     }
   } catch (err) {
     try { if (window.ARVSkel) ARVSkel.settled('dashboard'); } catch (e) {}
@@ -8870,7 +8873,7 @@ function openAddCourseModal(context) {
          sessionStorage). La prochaine lecture du cahier et le prochain
          paintDashboard appellent getDashboard avec noCache:true — le cache
          mémoire 120 s du serveur ne peut plus masquer la création. */
-      try { sessionStorage.setItem('arvexa_dash_fresh_at', String(Date.now())); } catch (e0) {}
+      try { ArvexaUserStore.sset('arvexa_dash_fresh_at', Date.now()); } catch (e0) {}
       __dashFreshNeeded = true;
       try { if (window.ARVEXA_STREAK && ARVEXA_STREAK.mark) ARVEXA_STREAK.mark(); } catch (e) {} /* ✅ v8.91 — un vrai travail = la série flambe */
       try { refreshStatStreakLive(); } catch (e) {} /* ✅ v8.91 — la flamme du tableau de bord s'allume à l'instant */
@@ -9279,8 +9282,8 @@ requireAuth({
       if (!state.userData) {
         let seed = null;
         try {
-          const cached = JSON.parse(localStorage.getItem('arvexa_user_data') || 'null');
-          if (cached && (!cached._uid || cached._uid === user.uid)) seed = cached;
+          const cached = ArvexaUserStore.get('arvexa_user_data', null);
+          if (cached && (!cached._uid || cached._uid === user.uid)) seed = cached; /* ✅ CORR 2 : le cache est déjà scoppé par compte */
         } catch (e) {}
         if (!seed || !seed.firstName) {
           try {
@@ -9311,9 +9314,9 @@ requireAuth({
         // ✅ v8.57a — re-cache local : le prochain chargement peint le nom
         // instantanément même si Firestore est lent à répondre.
         try {
-          localStorage.setItem('arvexa_user_data', JSON.stringify(
+          ArvexaUserStore.set('arvexa_user_data',
             Object.assign({}, snap.data(), { _uid: user.uid, _cachedAt: Date.now() })
-          ));
+          );
         } catch (e) {}
         state.isPremium = isPremiumUser(state.userData);
         // ✅ v8.89 — sème le stock de crédits partagé (l'affichage du solde

@@ -14,6 +14,7 @@
 <script>(function(){try{if(localStorage.getItem('arvexa-theme')==='light')document.documentElement.setAttribute('data-theme','light')}catch(e){}})();</script>
 <script src="theme.js"></script>
   <script src="arvexa-spa.js"></script><!-- ✅ v8.77a — navigation SPA sans chargement --><script src="arvexa-loading-cap.js" defer></script><script src="arvexa-loader.js" defer></script><script>/* ✅ v8.67a — retours de session : l'écran de chargement de l'accueil ne se montre JAMAIS (premier chargement uniquement, demande du propriétaire). Marque posée AVANT la 1ʳᵉ peinture. */try{if(sessionStorage.getItem('arvexa_splash_seen')==='1')document.documentElement.classList.add('arv-return')}catch(e){}</script><script src="arvexa-soon.js" defer></script><script src="arvexa-i18n.js" defer></script><script src="arvexa-menu.js" defer></script><!-- ⚡ v8.60a — menu instantané, n'attend jamais Firebase -->
+<script src="arvexa-user-storage.js"></script><!-- ✅ mission CORR 2 — isolation des données locales PAR COMPTE (clés @uid + enveloppe vérifiée + purge au changement) -->
 <script>
 /* ✅ v10.5 — arvexa-sync.js injecté directement dans la page (fichier supprimé, demande du propriétaire) */
 /*! arvexa-sync.js — v1.2 — ARVEXA School
@@ -44,16 +45,17 @@ GARANTIES :
   1b. GARDE ANTI-COURSE : push() et syncDown() capturent l'uid au départ et
      annulent leur écriture si le compte actif a changé entre-temps (switch
      de compte pendant un aller-retour réseau → jamais de croisement).
-  1c. COFFRE DE L'APPAREIL + CONFIRMATION UNIQUE (v1.2) : la sync v8.0 n'a
-     JAMAIS tourné (bug authMod) → les progressions de tous les élèves ne
-     vivent qu'en local. Pour ne rien détruire sans sacrifier l'isolation :
-     les données locales inattendues d'un compte entrant sont mises au
-     « coffre » (arvexa_sync_legacy) et PROPOSÉES via une confirmation
-     unique « Ces données sont-elles les tiennes ? » — Oui → adoptées et
-     uploadées dans CE compte ; Non → ce compte démarre à zéro, le coffre
-     reste disponible pour un autre compte de l'appareil. Chaque compte
-     n'est interrogé qu'UNE fois (marqueur par uid). Aucun mélange jamais
-     effectué sans accord explicite.
+  1c. ✅ v1.3 (mission — CORRECTION 1) : la CONFIRMATION UNIQUE v1.2
+     (« Ces données sont-elles les tiennes ? ») est SUPPRIMÉE. Un compte
+     entrant démarre TOUJOURS indépendamment, sans boîte de dialogue et
+     sans aucune proposition de récupération : le live inattendu est
+     simplement ARCHIVÉ au coffre de l'appareil (arvexa_sync_legacy, non
+     destructif, jamais mélangé, jamais proposé) puis vidé de l'espace
+     actif ; le contenu réel du compte revient exclusivement de SON
+     document cloud (users/{uid}/progression/course). Rien n'est détruit :
+     les données de l'ancien compte restent dans le coffre (et dans son
+     stash par uid). Les marqueurs arvexa_sync_asked_* historiques deviennent
+     inertes (plus jamais lus).
   2. RESET COMPLET : resetLive() vide TOUTES les clés de progression
      (read/notes/meta/activité + snapshot accueil session et persist).
   3. CONCURRENCE SÛRE (même compte sur 2 appareils ouverts) : écriture en
@@ -83,7 +85,6 @@ API : window.ArvexaProgress.{notifyChange, chapterTotal, subjectTotals, getStats
   var K_ACTIVE = 'arvexa_sync_active_uid';   // uid actif courant
   var STASH_PFX = 'arvexa_sync_u_';          // + uid + '_read' / '_notes' / '_meta' / '_act'
   var K_LEGACY = 'arvexa_sync_legacy';       // ✅ v1.2 coffre de l'appareil
-  var K_ASKED = 'arvexa_sync_asked_';        // ✅ v1.2 + uid = déjà interrogé
 
   var MAX_NOTE_LEN = 5000;   // aligné maxlength textarea lecture.html
   var PUSH_DELAY_NOTES = 2000; // debounce notes
@@ -292,7 +293,6 @@ API : window.ArvexaProgress.{notifyChange, chapterTotal, subjectTotals, getStats
     knownRead: Object.create(null),     // sections déjà connues du cloud/local (anti double arrayUnion)
     pushTimer: null, pushInFlight: false, pushQueued: false, pushFailed: false,
     lastStats: null, booted: false, lastLoginPushMs: 0,
-    pendingAdoption: false, legacyPending: null  // ✅ v1.2 coffre de l'appareil
   };
 
   function stashKey(uid, suffix) { return STASH_PFX + uid + suffix; }
@@ -318,22 +318,38 @@ API : window.ArvexaProgress.{notifyChange, chapterTotal, subjectTotals, getStats
 
   // v1.1 — reset COMPLET des clés de progression « live » : plus la snapshot
   // de l'accueil (session + persist) qui survivait au changement de compte.
+  // ✅ v1.3 (mission — CORRECTION 2) — purge aussi les caches d'affichage
+  // personnels restés globaux (dashboard/smart/instantanés) : un compte
+  // entrant ne peut JAMAIS hériter de l'affichage du compte précédent.
   function resetLive() {
     LS.set(K_READ, []);
     LS.set(K_NOTES, {});
     LS.set(K_NOTES_META, {});
     LS.set(K_ACT, {});
     LS.set(K_SNAP, {});
-    try { root.localStorage.removeItem('arvexa_index_snapshot_persist'); } catch (e) {}
+    ['arvexa_index_snapshot_persist', 'arvexa_user_data', 'arvexa_dash_cache_v1',
+     'arvexa_dash_fresh_at', 'arv_smart_cache_v1', 'arvexa_flash_library_v1',
+     'arvexa_flash_courses_v1', 'arv_exam_subjects_v1', 'arv_exam_hist_v1',
+     'arv_user_cache_', 'arv_parcours_paint_v1'].forEach(function (k) {
+      try { root.localStorage.removeItem(k); } catch (e) {}
+    });
     try { root.sessionStorage.removeItem('arvexa_index_snapshot'); } catch (e) {}
+    // ✅ v1.3 — caches dynamiques par préfixe (qcm / carte mentale / vus)
+    try {
+      Object.keys(root.localStorage).forEach(function (k) {
+        if (/^(arvexa_qcm_cache_|arvexa_mm_cache_|arvexa_mm_pos_|arvexam_seen_|arvexa_ac_queue_v1)/.test(k)) {
+          root.localStorage.removeItem(k);
+        }
+      });
+    } catch (e) {}
   }
 
-  // ── ✅ v1.2 — COFFRE DE L'APPAREIL + CONFIRMATION UNIQUE ──────────
+  // ── ✅ v1.3 — COFFRE DE L'APPAREIL (ARCHIVE UNIQUEMENT) ──────────
   // La sync v8.0 n'a jamais tourné : les progressions des élèves actuels
   // ne vivent qu'en local. Quand un compte entrant trouve des données
   // locales qui ne sont PAS les siennes (pas de stash, pas de session
-  // connue), elles sont mises au coffre PUIS proposées — jamais mélangées
-  // sans accord. Le coffre reste disponible pour un autre compte.
+  // connue), elles sont ARCHIVÉES au coffre — jamais proposées, jamais
+  // mélangées, jamais détruites (✅ mission CORRECTION 1).
 
   // Snapshot des clés live ; null si tout est vide (rien à protéger)
   function snapshotLive() {
@@ -365,86 +381,10 @@ API : window.ArvexaProgress.{notifyChange, chapterTotal, subjectTotals, getStats
     });
   }
 
-  function restoreSnapshot(s) {
-    if (!s) return;
-    LS.set(K_READ, Array.isArray(s.read) ? s.read : []);
-    LS.set(K_NOTES, s.notes || {});
-    LS.set(K_NOTES_META, s.meta || {});
-    LS.set(K_ACT, s.act || {});
-    LS.set(K_SNAP, s.snap || {});
-  }
-
-  /* Demande unique : « ces données sont-elles les tiennes ? »
-     Résout true (garder) / false (à zéro). Repli sûr hors modale : false
-     (isolation d'abord — le coffre reste disponible pour un autre compte). */
-  function askLegacy(uid) {
-    return new Promise(function (resolve) {
-      var done = false;
-      function finish(keep) {
-        if (done) return;
-        done = true;
-        LS.set(K_ASKED + uid, true); // une seule question par compte
-        resolve(keep);
-      }
-      try {
-        if (typeof window === 'undefined' || typeof window.arvexaConfirm !== 'function') { finish(false); return; }
-        window.arvexaConfirm({
-          title: 'Progression trouvée',
-          message: "Des données de progression existent déjà sur cet appareil. Sont-elles <strong>les tiennes</strong> ? « Garder » les transfère dans ce compte. « Non » démarre ce compte à zéro — elles restent récupérables par un autre compte de cet appareil.",
-          icon: '☁️',
-          confirmText: 'Oui, garder',
-          cancelText: 'Non, à zéro',
-          variant: 'primary',
-          onConfirm: function () { finish(true); },
-          onCancel: function () { finish(false); }
-        });
-      } catch (e) { finish(false); }
-    });
-  }
-
-  /* Arbitrage v1.2 (dans syncDown, compte entrant sans données cloud) :
-     candidate = legacyPending (live inattendu) OU coffre de l'appareil.
-     → confirmation unique ; Oui = adoption + upload ; Non = coffre gardé,
-       compte à zéro. Renvoie true si l'arbitrage a TOUT pris en charge
-       (le merge normal est court-circuité). */
-  function arbitrateLegacy(myUid, snapExists, cloudEmpty) {
-    var candidate = state.legacyPending || null;
-    state.legacyPending = null;
-    var slot = LS.get(K_LEGACY, null);
-    var slotUsable = !!(slot && Array.isArray(slot.read) && slot.read.length &&
-                        (slot.rejectedBy || []).indexOf(myUid) === -1);
-    if (candidate) archiveToSlot(candidate, false);   // le live inattendu rejoint le coffre
-    var usable = !!candidate || slotUsable;
-
-    // Compte déjà peuplé côté cloud → le cloud fait foi, jamais de question
-    if (snapExists && !cloudEmpty) return Promise.resolve(false);
-    if (!usable) return Promise.resolve(false);
-    if (LS.get(K_ASKED + myUid, false)) return Promise.resolve(false); // déjà interrogé
-
-    return askLegacy(myUid).then(function (keep) {
-      if (state.uid !== myUid) return true; // compte changé pendant la question
-      if (keep) {
-        restoreSnapshot(candidate || slot);
-        LS.set(K_LEGACY, { read: [], notes: {}, meta: {}, act: {}, snap: {}, at: Date.now(), rejectedBy: [] }); // coffre vidé (revendiqué)
-        push({ full: true }).then(function () {
-          emit({ phase: 'synced', merged: true, adopted: true, stats: state.lastStats });
-        });
-      } else {
-        var s2 = LS.get(K_LEGACY, null);
-        var rej = s2 && s2.rejectedBy ? s2.rejectedBy : [];
-        if (rej.indexOf(myUid) === -1) rej.push(myUid);
-        if (rej.length >= 3) { // 3 refus = données ambiguës → on nettoie
-          LS.set(K_LEGACY, { read: [], notes: {}, meta: {}, act: {}, snap: {}, at: Date.now(), rejectedBy: [] });
-        } else {
-          LS.set(K_LEGACY, { read: (s2 && s2.read) || [], notes: (s2 && s2.notes) || {}, meta: (s2 && s2.meta) || {}, act: (s2 && s2.act) || {}, snap: (s2 && s2.snap) || {}, at: (s2 && s2.at) || Date.now(), rejectedBy: rej });
-        }
-        push({ full: true }).then(function () {
-          emit({ phase: 'synced', merged: false, adopted: false });
-        });
-      }
-      return true;
-    });
-  }
+  /* ✅ v1.3 (mission) — askLegacy/arbitrateLegacy SUPPRIMÉS : plus jamais de
+     boîte de dialogue d'adoption et plus jamais d'adoption de données d'un
+     autre compte. restoreSnapshot() supprimé avec eux (il ne servait qu'à
+     l'adoption). Le coffre reste une archive non destructive uniquement. */
 
   function emit(detail) {
     try { root.dispatchEvent(new CustomEvent('arvexa-progress-updated', { detail: detail || {} })); }
@@ -572,26 +512,14 @@ API : window.ArvexaProgress.{notifyChange, chapterTotal, subjectTotals, getStats
   // v1.1 : garde anti-course — un syncDown lancé pour le compte A et qui se
   // résout APRÈS un passage au compte B n'écrit plus les données de A en
   // local ni dans le doc de B (l'ancien garde « !state.uid » laissait passer).
+  // ✅ v1.3 (mission) — plus aucun arbitrage d'adoption : la fusion porte
+  // UNIQUEMENT sur le document cloud du compte authentifié.
   function syncDown() {
     var myUid = state.uid;             // ✅ v1.1 anti-course
     var ref = cloudRef();
     if (!ref) return Promise.resolve(false);
     return state.fsMod.getDoc(ref).then(function (snap) {
       if (!state.uid || state.uid !== myUid) return false; // compte changé/déco
-
-      // ✅ v1.2 — arbitrage du coffre de l'appareil AVANT toute fusion :
-      // un compte entrant sans données cloud réelles se voit PROPOSER les
-      // données locales inattendues (jamais mélangées sans son accord).
-      var cloudData = snap.exists() ? (snap.data() || {}) : null;
-      var cloudEmpty = !cloudData || !(cloudData.readParts || []).length;
-      if (state.pendingAdoption || LS.get(K_LEGACY, null)) {
-        return arbitrateLegacy(myUid, !!snap.exists(), cloudEmpty)
-          .then(function (handled) {
-            if (handled) return true;
-            if (state.uid !== myUid) return false;
-            return finishSyncDown(myUid, snap);
-          });
-      }
       return finishSyncDown(myUid, snap);
     }).catch(function (e) {
       try { console.warn('[ArvexaSync] syncDown différé:', e && (e.code || e.message)); } catch (e2) {}
@@ -655,9 +583,6 @@ API : window.ArvexaProgress.{notifyChange, chapterTotal, subjectTotals, getStats
     var uid = user.uid;
     var prevActive = LS.get(K_ACTIVE, null);
     var prevOwner = LS.get(K_OWNER, null);
-    state.pendingAdoption = false;   // ✅ v1.2
-    state.legacyPending = null;
-
     if (prevActive && prevActive !== uid) {
       saveStash(prevActive); // l'ancien compte actif repart dans son stash
     } else if (prevOwner && prevOwner !== uid && prevActive === uid) {
@@ -667,13 +592,15 @@ API : window.ArvexaProgress.{notifyChange, chapterTotal, subjectTotals, getStats
     var sameAccount = (prevOwner === uid) || (prevActive === uid);
     var hadStash = restoreStash(uid); // SON stash s'il existe (multi-comptes)
     if (!hadStash && !sameAccount) {
-      // ✅ v1.2 — compte inconnu sans stash : JAMAIS de données héritées
-      // silencieusement. Le live inattendu part au COFFRE de l'appareil et
-      // sera PROPOSÉ au compte entrant (confirmation unique) après lecture
-      // de son document cloud (syncDown → arbitrateLegacy).
-      state.legacyPending = snapshotLive();
+      // ✅ v1.3 (mission — CORRECTION 1) — compte inconnu sans stash : il
+      // démarre TOUJOURS à zéro, SANS boîte de dialogue ni proposition de
+      // récupération. Le live inattendu (données d'un autre compte ou d'un
+      // usage déconnecté) est ARCHIVÉ au coffre de l'appareil : rien n'est
+      // détruit, rien n'est mélangé, rien n'est proposé. Le contenu réel de
+      // CE compte revient exclusivement de son document cloud (syncDown).
+      var orphan = snapshotLive();
+      if (orphan) archiveToSlot(orphan, true); // rejections v1.2 conservées
       resetLive();
-      state.pendingAdoption = true;
     }
 
     LS.set(K_OWNER, uid);
@@ -692,8 +619,6 @@ API : window.ArvexaProgress.{notifyChange, chapterTotal, subjectTotals, getStats
     LS.set(K_ACTIVE, null);
     state.uid = null;
     state.knownRead = Object.create(null);
-    state.pendingAdoption = false; // ✅ v1.2
-    state.legacyPending = null;
   }
 
   // ── API PUBLIQUE (lecture.html et les pages) ──
@@ -771,6 +696,7 @@ API : window.ArvexaProgress.{notifyChange, chapterTotal, subjectTotals, getStats
     root.addEventListener('load', function () { setTimeout(boot, 0); });
   }
 })(typeof self !== 'undefined' ? self : this);
+
 
 </script><!-- ✅ v8.0 sync Firebase des progressions (par compte) -->
   <meta name="description" content="ARVEXA School - Tableau de bord">
@@ -2530,7 +2456,7 @@ API : window.ArvexaProgress.{notifyChange, chapterTotal, subjectTotals, getStats
       dash = fb;
     }
     if (!dash) {
-      try { dash = JSON.parse(localStorage.getItem('arvexa_dash_cache_v1') || 'null'); } catch (e) { dash = null; }
+      try { dash = ArvexaUserStore.get('arvexa_dash_cache_v1', null); } catch (e) { dash = null; }
       if (dash && dash._uid && curUid && dash._uid !== curUid) dash = null;
     }
     var fromFb = !!(dash && dash === fb);
@@ -2811,18 +2737,44 @@ API : window.ArvexaProgress.{notifyChange, chapterTotal, subjectTotals, getStats
               return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
             }
             function paint() {
-              var act = {};
-              try { act = JSON.parse(localStorage.getItem(ACT) || '{}') || {}; } catch (e) { act = {}; }
-              var week = 0, prev = 0;
-              for (var i = 0; i < 14; i++) {
-                var d = new Date(Date.now() - i * 86400000);
-                var v = Number(act[dayStr(d)]) || 0;
-                if (i < 7) week += v; else prev += v;
+              /* ✅ mission CORR 4 — SOURCE DE VÉRITÉ = Firestore (compte
+                 authentifié) : le cache tableau de bord pose activity
+                 {date:{sections,minutes}} + streak {current,best} du
+                 backend. Les sections CRÉÉES (markDailyActivity serveur)
+                 remplacent les sections « lues » locales ; le local ne sert
+                 qu'au repli hors-ligne. Le cache est ré-fracté par compte
+                 (ArvexaUserStore) : jamais les chiffres d'un autre compte. */
+              var dash = null;
+              try { dash = ArvexaUserStore.get('arvexa_dash_cache_v1', null); } catch (e0) { dash = null; }
+              var week = 0, prev = 0, streakCount = null;
+              if (dash && Array.isArray(dash.activity)) {
+                /* ✅ format réel du backend (activityWindowFromDailyList) :
+                   ARRAY [{date, sections, minutes}] sur 14 jours — indexation
+                   par date pour la fenêtre 7 vs 7 jours. */
+                var byDate = {};
+                dash.activity.forEach(function (en) { if (en && en.date) byDate[en.date] = en; });
+                for (var i = 0; i < 14; i++) {
+                  var dk = dayStr(new Date(Date.now() - i * 86400000));
+                  var en = byDate[dk] || {};
+                  var v = Number(en.sections) || 0;
+                  if (i < 7) week += v; else prev += v;
+                }
+                if (dash.streak && typeof dash.streak.current === 'number') streakCount = dash.streak.current;
+              } else {
+                var act = {};
+                try { act = JSON.parse(localStorage.getItem(ACT) || '{}') || {}; } catch (e) { act = {}; }
+                for (var j = 0; j < 14; j++) {
+                  var dj = new Date(Date.now() - j * 86400000);
+                  var vv = Number(act[dayStr(dj)]) || 0;
+                  if (j < 7) week += vv; else prev += vv;
+                }
               }
               var st = document.getElementById('evolMiniStreak');
               if (st) {
-                var n = 0;
-                try { n = (window.ARVEXA_STREAK && ARVEXA_STREAK.get().count) || 0; } catch (e) { n = 0; }
+                var n = streakCount;
+                if (n === null) {
+                  try { n = (window.ARVEXA_STREAK && ARVEXA_STREAK.get().count) || 0; } catch (e) { n = 0; }
+                }
                 st.textContent = n + ' j';
               }
               var wk = document.getElementById('evolMiniWeek');
@@ -3045,7 +2997,7 @@ API : window.ArvexaProgress.{notifyChange, chapterTotal, subjectTotals, getStats
         try { uid0 = localStorage.getItem('arvexa_last_uid'); } catch (e1) {}
         if (uid0) {
           try {
-            var cache0 = JSON.parse(localStorage.getItem('arvexa_user_data') || 'null');
+            var cache0 = ArvexaUserStore.get('arvexa_user_data', null);
             if (cache0 && cache0._uid === uid0 && cache0.classId) {
               sess = sess || {};
               sess.classId = cache0.classId;
@@ -3438,8 +3390,10 @@ API : window.ArvexaProgress.{notifyChange, chapterTotal, subjectTotals, getStats
       if (!sp) return; /* déjà retiré par la porte instantanée */
       var sess = null, data = null;
       try { sess = JSON.parse(localStorage.getItem('arvexa_session') || 'null'); } catch (e) {}
-      try { data = JSON.parse(localStorage.getItem('arvexa_user_data') || 'null'); } catch (e) {}
-      if (sess && sess.uid && data && (!data._uid || data._uid === sess.uid)) {
+      try { data = ArvexaUserStore.get('arvexa_user_data', null); } catch (e) {}
+      /* ✅ mission CORR 2 — durci : un cache SANS propriétaire (_uid absent) n'est
+         plus jamais adopté — il pourrait appartenir à un autre compte de l'appareil. */
+      if (sess && sess.uid && data && data._uid === sess.uid) {
         window.__ARVEXA_INSTANT__ = { uid: sess.uid, userData: data, notifUnread: false, savedAt: Date.now(), __src: 'persist' }; /* ✅ v5.9 */
         if (typeof window.__arvexaApplyInstant === 'function') window.__arvexaApplyInstant();
         if (sp.parentNode) sp.parentNode.removeChild(sp);
@@ -3587,6 +3541,10 @@ API : window.ArvexaProgress.{notifyChange, chapterTotal, subjectTotals, getStats
          du précédent (réalisations = Firebase uniquement). */
       localStorage.removeItem('arvexa_dash_cache_v1');
       localStorage.removeItem('arv_smart_cache_v1');
+      /* ✅ mission CORR 2 — purge aussi l'espace scoppé du compte qui sort */
+      try { ArvexaUserStore.remove('arvexa_dash_cache_v1'); } catch (e0) {}
+      try { ArvexaUserStore.remove('arv_smart_cache_v1'); } catch (e0) {}
+      try { ArvexaUserStore.remove('arvexa_user_data'); } catch (e0) {}
       try { window.__arvexaFbDash = null; } catch (e) {}
       try { window.__ARVEXA_CURRENT_UID = null; } catch (e) {}
       sessionStorage.removeItem(SESSION_KEY);
@@ -4957,7 +4915,7 @@ API : window.ArvexaProgress.{notifyChange, chapterTotal, subjectTotals, getStats
        l'instance Vercel qui répond (une purge de Map locale n'invalide pas
        les caches mémoire des autres instances). */
     const dashFresh = (() => {
-      try { return Boolean(sessionStorage.getItem('arvexa_dash_fresh_at')); } catch (e) { return false; }
+      try { return Boolean(ArvexaUserStore.sget('arvexa_dash_fresh_at', null)); } catch (e) { return false; }
     })();
     if (!dashFresh && Date.now() - badgeFetchAt < 300000) return;
     badgeFetchInFlight = true;
@@ -4972,7 +4930,7 @@ API : window.ArvexaProgress.{notifyChange, chapterTotal, subjectTotals, getStats
       });
       const data = await res.json();
       if (data && data.success && data.summary) {
-        if (dashFresh) { try { sessionStorage.removeItem('arvexa_dash_fresh_at'); } catch (e) {} }
+        if (dashFresh) { try { ArvexaUserStore.sremove('arvexa_dash_fresh_at'); } catch (e) {} }
         data._uid = u.uid;
         window.__arvexaFbDash = data;
         try { window.__ARVEXA_CURRENT_UID = u.uid; } catch (e) {}
@@ -4980,8 +4938,10 @@ API : window.ArvexaProgress.{notifyChange, chapterTotal, subjectTotals, getStats
           try { window.__arvexaPaintBadges(); } catch (e) {}
         }
         try {
-          localStorage.setItem('arvexa_dash_cache_v1', JSON.stringify(Object.assign({}, data, { _uid: u.uid })));
-          localStorage.setItem('arv_smart_cache_v1', JSON.stringify({
+          /* ✅ mission CORR 2 — caches personnels scoppés par compte
+             (ArvexaUserStore vérifie la propriété à chaque lecture) */
+          ArvexaUserStore.set('arvexa_dash_cache_v1', Object.assign({}, data, { _uid: u.uid }));
+          ArvexaUserStore.set('arv_smart_cache_v1', {
             at: Date.now(), success: true, _uid: u.uid,
             study: (data.smart && data.smart.study) || data.studyTime,
             summary: data.summary,
@@ -4989,7 +4949,7 @@ API : window.ArvexaProgress.{notifyChange, chapterTotal, subjectTotals, getStats
             lacune: (data.smart && data.smart.lacune) || null,
             /* ✅ v10.19 — la série serveur voyage avec le cache (avant : perdue) */
             streak: data.streak || null
-          }));
+          });
           window.dispatchEvent(new Event('arvexa-progress-updated'));
         } catch (e) {}
       }
@@ -5633,11 +5593,11 @@ API : window.ArvexaProgress.{notifyChange, chapterTotal, subjectTotals, getStats
   function readSmartCache() {
     var uid = __smartUid();
     try {
-      var d = JSON.parse(localStorage.getItem(SMART_CACHE_KEY) || 'null');
+      var d = ArvexaUserStore.get(SMART_CACHE_KEY, null);
       if (d && d.success && d.study && (!uid || !d._uid || d._uid === uid)) return d;
     } catch (e) {}
     try {
-      var dash = JSON.parse(localStorage.getItem(DASH_CACHE_KEY) || 'null');
+      var dash = ArvexaUserStore.get(DASH_CACHE_KEY, null);
       if (dash && dash._uid && uid && dash._uid !== uid) dash = null;
       if (dash && dash.smart && dash.subjects) {
         /* ✅ v10.19 — la série serveur du cache tableau de bord suit (avant :
@@ -5664,12 +5624,12 @@ API : window.ArvexaProgress.{notifyChange, chapterTotal, subjectTotals, getStats
       .then(function (data) {
         if (data && data.success && data.study) {
           try {
-            localStorage.setItem(SMART_CACHE_KEY, JSON.stringify({
+            ArvexaUserStore.set(SMART_CACHE_KEY, {
               at: Date.now(), success: true, _uid: __smartUid(),
               study: data.study, summary: data.summary,
               subjects: data.subjects, lacune: data.lacune,
               streak: data.streak || null
-            }));
+            });
           } catch (e) {}
           renderIndexCard();
           return data;

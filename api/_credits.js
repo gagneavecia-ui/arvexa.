@@ -96,17 +96,23 @@ function readCreditsBalance(data, page) {
 }
 
 // ─── Consommation atomique ───
-// consumeCredits(db, uid, cost, page) →
+// consumeCredits(db, uid, cost, page, opts) →
 //   { allowed: true,  mode: 'premium', remaining: null }            — premium
 //   { allowed: true,  mode: 'page',    remaining: n, remainingPage: n, remainingGlobal: g }
 //   { allowed: true,  mode: 'credits', remaining: n }               — global hérité
 //   { allowed: false, mode: 'none',    remaining, code: 'NO_CREDITS' }
 // `page` ∈ 'resume' | 'chat' | 'exam' | null (planner → global hérité).
+// ✅ mission — TRAÇABILITÉ + REMBOURSEMENT EXACT : opts.reqId (identifiant de
+// requête fourni par l'appelant) + opts.reason. Chaque débit réussi écrit une
+// entrée dans users/{uid}/credit_ledger DANS la même transaction ; le résultat
+// expose désormais fromPage/fromGlobal (montants RÉELLEMENT débités de chaque
+// poche) pour qu'un remboursement restitue exactement ce qui a été pris.
 // Ne lève JAMAIS pour une raison métier (quota) : renvoie allowed=false.
 // Peut lever une exception technique (Firebase indisponible) — l'appelant
 // doit la traiter en 503 « fail-closed », pas en autorisation gratuite.
-async function consumeCredits(db, uid, cost, page) {
+async function consumeCredits(db, uid, cost, page, opts = {}) {
   const userRef = db.collection('users').doc(uid);
+  const ledgerBase = (opts && opts.reqId) ? String(opts.reqId).slice(0, 200) : null;
   return db.runTransaction(async (transaction) => {
     const snap = await transaction.get(userRef);
     if (!snap.exists) {
@@ -138,17 +144,31 @@ async function consumeCredits(db, uid, cost, page) {
       update[pageField] = remainingPage;
       update.aiCredits = remainingGlobal;
       transaction.update(userRef, update);
+      // ✅ mission — traçabilité : journal du débit dans la MÊME transaction
+      if (ledgerBase) {
+        transaction.set(userRef.collection('credit_ledger').doc('consume:' + ledgerBase), {
+          type: 'consume', page: page || 'global', cost, fromPage, fromGlobal,
+          reason: (opts && opts.reason) || '', at: new Date()
+        });
+      }
       return {
         allowed: true, mode: fromPage > 0 ? 'page' : 'credits',
         remaining: remainingPage + remainingGlobal,
-        remainingPage, remainingGlobal
+        remainingPage, remainingGlobal,
+        fromPage, fromGlobal, reqId: ledgerBase || null
       };
     }
     // 2) Page absente (planner…) : réserve globale héritée seule
     if (!pageField && globalCredits >= cost) {
       const remainingGlobal = globalCredits - cost;
       transaction.update(userRef, { aiCredits: remainingGlobal, creditsUpdatedAt: new Date() });
-      return { allowed: true, mode: 'credits', remaining: remainingGlobal, remainingPage: 0, remainingGlobal };
+      if (ledgerBase) {
+        transaction.set(userRef.collection('credit_ledger').doc('consume:' + ledgerBase), {
+          type: 'consume', page: 'global', cost, fromPage: 0, fromGlobal: cost,
+          reason: (opts && opts.reason) || '', at: new Date()
+        });
+      }
+      return { allowed: true, mode: 'credits', remaining: remainingGlobal, remainingPage: 0, remainingGlobal, fromPage: 0, fromGlobal: cost, reqId: ledgerBase || null };
     }
     // 3) Aucune poche suffisante
     return {
@@ -200,19 +220,42 @@ async function addCredits(db, uid, { credits, validityDays, page } = {}) {
 }
 
 // ─── Remboursement (fallback local après débit) ───
-// refundCredits(db, uid, amount, page) → rembourse dans la MÊME poche que
-// celle qui a pu être débitée (page d'abord, global sinon). Ne touche PAS à
-// l'expiration : l'élève récupère ses crédits sans perdre de validité.
-async function refundCredits(db, uid, amount, page) {
+// refundCredits(db, uid, amount, page, opts) → rembourse dans les poches qui
+// ont RÉELLEMENT été débitées : si l'appelant connaît la scission réelle
+// (opts.fromPage / opts.fromGlobal — exposés par consumeCredits), chaque poche
+// restitue exactement ce qu'elle a donné (✅ mission : un débit scindé
+// page+global ne doit plus rembourser que la poche page). Sans scission connue,
+// comportement historique conservé (tout dans la poche page, global sinon).
+// Ne touche PAS à l'expiration : l'élève récupère ses crédits sans perdre de
+// validité.
+// ✅ mission — IDEMPOTENCE : opts.reqId identifie la requête ; un remboursement
+// déjà journalisé pour ce reqId est ignoré (un même échec ne peut donc jamais
+// provoquer plusieurs remboursements, même si deux branches appellent refund).
+// Retour : { refunded, alreadyRefunded?, update }.
+async function refundCredits(db, uid, amount, page, opts = {}) {
   const n = Math.max(0, Math.floor(Number(amount) || 0));
-  if (!n) return;
+  if (!n) return { refunded: 0, update: null };
   const pageField = page && PAGE_FIELD[page] ? PAGE_FIELD[page] : null;
   const userRef = db.collection('users').doc(uid);
+  const reqId = (opts && opts.reqId) ? String(opts.reqId).slice(0, 200) : null;
+  const hasSplit = (opts && (Number.isFinite(Number(opts.fromPage)) || Number.isFinite(Number(opts.fromGlobal))));
+  const splitPage = hasSplit ? Math.max(0, Math.floor(Number(opts.fromPage) || 0)) : null;
+  const splitGlobal = hasSplit ? Math.max(0, Math.floor(Number(opts.fromGlobal) || 0)) : null;
   return db.runTransaction(async (transaction) => {
+    // ✅ anti double-remboursement : garde journalisée, lue dans la transaction
+    if (reqId) {
+      const refEntry = await transaction.get(userRef.collection('credit_ledger').doc('refund:' + reqId));
+      if (refEntry.exists) {
+        return { refunded: 0, alreadyRefunded: true, update: null };
+      }
+    }
     const snap = await transaction.get(userRef);
     const data = snap.exists ? snap.data() : {};
     const update = { creditsUpdatedAt: new Date() };
-    if (pageField) {
+    if (hasSplit) {
+      if (pageField) update[pageField] = Math.max(0, Number(data?.[pageField] || 0)) + splitPage;
+      update.aiCredits = Math.max(0, Number(data?.aiCredits || 0)) + splitGlobal;
+    } else if (pageField) {
       const pageCredits = Math.max(0, Number(data?.[pageField] || 0));
       update[pageField] = pageCredits + n;
     } else {
@@ -220,8 +263,39 @@ async function refundCredits(db, uid, amount, page) {
       update.aiCredits = credits + n;
     }
     transaction.update(userRef, update);
-    return update;
+    if (reqId) {
+      transaction.set(userRef.collection('credit_ledger').doc('refund:' + reqId), {
+        type: 'refund', page: page || 'global', amount: n,
+        fromPage: splitPage, fromGlobal: splitGlobal,
+        reason: (opts && opts.reason) || '', at: new Date()
+      });
+    }
+    return { refunded: n, alreadyRefunded: false, update };
   });
 }
 
-module.exports = { COSTS, PAGES, PAGE_FIELD, isPremiumUser, readCreditsBalance, consumeCredits, addCredits, refundCredits };
+// ✅ mission — TRAÇABILITÉ D'ÉCHEC : un remboursement impossible n'est jamais
+// silencieux — l'appelant journalise l'échec dans le ledger (best-effort,
+// hors transaction) pour récupération manuelle/exploitation.
+async function traceRefundFailure(db, uid, info = {}) {
+  try {
+    const userRef = db.collection('users').doc(uid);
+    const ref = userRef.collection('credit_ledger').doc(
+      'refund_failed:' + ((info.reqId) ? String(info.reqId).slice(0, 180) : String(Date.now()) + Math.random().toString(36).slice(2, 8))
+    );
+    await ref.set({
+      type: 'refund_failed',
+      page: info.page || 'global',
+      amount: Math.max(0, Math.floor(Number(info.amount) || 0)),
+      fromPage: Number(info.fromPage) || 0,
+      fromGlobal: Number(info.fromGlobal) || 0,
+      reason: String(info.reason || '').slice(0, 300),
+      error: String(info.error || '').slice(0, 400),
+      at: new Date()
+    });
+  } catch (e) {
+    try { console.error('[CREDITS] traceRefundFailure échoué aussi:', e.message); } catch (_) {}
+  }
+}
+
+module.exports = { COSTS, PAGES, PAGE_FIELD, isPremiumUser, readCreditsBalance, consumeCredits, addCredits, refundCredits, traceRefundFailure };

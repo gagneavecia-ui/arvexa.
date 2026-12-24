@@ -3611,10 +3611,13 @@ async function examHandler(request, response) {
       let creditRemaining = 0;
       if (!reservation.premium) {
         try {
-          const creditResult = await consumeCredits(getAdminServices().db, verifiedUser.uid, COSTS.exam, 'exam');
+          const creditResult = await consumeCredits(getAdminServices().db, verifiedUser.uid, COSTS.exam, 'exam',
+            { reqId: verifiedUser.uid.slice(0, 8) + ':' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8) + ':exam', reason: 'exam_generation' });
           if (creditResult.allowed) {
             creditUsed = true;
             creditRemaining = creditResult.remaining;
+            // ✅ mission — poches réellement débitées (remboursement exact)
+            reservation.creditInfo = { fromPage: creditResult.fromPage, fromGlobal: creditResult.fromGlobal, reqId: creditResult.reqId };
           }
         } catch (creditError) {
           console.error('[EXAM] credits error:', creditError.message);
@@ -3701,12 +3704,28 @@ async function examHandler(request, response) {
       const refundExamCredit = async () => {
         if (reservation?.creditMode && !reservation?.premium) {
           try {
-            const { refundCredits } = require('./_credits');
-            await refundCredits(getAdminServices().db, verifiedUser.uid, COSTS.exam, 'exam');
+            const { refundCredits, traceRefundFailure } = require('./_credits');
+            await refundCredits(getAdminServices().db, verifiedUser.uid, COSTS.exam, 'exam', {
+              reqId: reservation.creditInfo ? reservation.creditInfo.reqId : null,
+              fromPage: reservation.creditInfo ? reservation.creditInfo.fromPage : undefined,
+              fromGlobal: reservation.creditInfo ? reservation.creditInfo.fromGlobal : undefined,
+              reason: 'exam_generation_failed'
+            });
             reservation.creditMode = false; /* garde anti double-remboursement */
             console.log('[EXAM] échec génération → crédit exam remboursé');
           } catch (refundErr) {
             console.error('[EXAM] remboursement impossible:', refundErr.message);
+            // ✅ mission — jamais silencieux : trace persistée pour récupération
+            try {
+              const { traceRefundFailure } = require('./_credits');
+              await traceRefundFailure(getAdminServices().db, verifiedUser.uid, {
+                page: 'exam', amount: COSTS.exam,
+                fromPage: reservation.creditInfo ? reservation.creditInfo.fromPage : 0,
+                fromGlobal: reservation.creditInfo ? reservation.creditInfo.fromGlobal : 0,
+                reqId: reservation.creditInfo ? reservation.creditInfo.reqId : null,
+                reason: 'exam_generation_failed', error: refundErr.message
+              });
+            } catch (_) {}
           }
         }
       };

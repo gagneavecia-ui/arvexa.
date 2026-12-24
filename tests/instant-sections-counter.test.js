@@ -400,9 +400,10 @@ const TEXTE = 'LECON DE TEST M1 : LA GRAVITATION UNIVERSELLE.\nDeux corps s atti
     const index = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
     const progSrc = fs.readFileSync(path.join(__dirname, '..', 'api', 'progress.js'), 'utf8');
     check('client : opId généré UNE fois et réutilisé par la retente (params stables)', /const opId = \(window\.crypto[\s\S]{0,300}const acSubmitParams[\s\S]{0,220}const submitOnce = \(\) => callApi\('quickAddSection', acSubmitParams/.test(page));
-    check('client : drapeau frais posé après création (page + sessionStorage)', page.includes('__dashFreshNeeded = true;') && page.includes("sessionStorage.setItem('arvexa_dash_fresh_at'"));
+    /* ✅ mission CORR 2 — le drapeau frais est désormais scoppé par compte (ArvexaUserStore) : l'impératif M1 reste vérifié sous sa nouvelle forme */
+    check('client : drapeau frais posé après création (page + sessionStorage scoppé)', page.includes('__dashFreshNeeded = true;') && page.includes("ArvexaUserStore.sset('arvexa_dash_fresh_at'"));
     check('client cahier : lecture noCache:true quand frais, cache conservé sinon', page.includes("callApi('getDashboard', __dashFreshNeeded ? { noCache: true } : {})"));
-    check('client accueil : drapeau consommé (noCache + ignoré limite 5 min)', index.includes("sessionStorage.getItem('arvexa_dash_fresh_at')") && index.includes("noCache: true"));
+    check('client accueil : drapeau consommé (noCache + ignoré limite 5 min)', index.includes("ArvexaUserStore.sget('arvexa_dash_fresh_at', null)") && index.includes("noCache: true"));
     check('serveur : getDashboard reçoit le corps (opts.noCache actif)', /case 'getDashboard':[\s\S]{0,120}getDashboard\(uid, body\)/.test(progSrc));
     check('serveur : cache dashboard invalidé après création', /try \{ DASHBOARD_CACHE\.delete\(uid\); \} catch \(e\) \{\}/.test(progSrc));
     check('serveur : chapitre créé DANS la transaction (plus de set isolé)', !/createdChapter = true;[\s\S]{0,200}await ref\.set\(\{ title: first/.test(progSrc));

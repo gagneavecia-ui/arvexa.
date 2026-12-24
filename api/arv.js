@@ -21,7 +21,7 @@ const MAX_HISTORY_MESSAGES = 10;
 // le serveur consomme automatiquement 1 crédit au lieu de bloquer l'élève.
 // ✅ v8.77a — refundCredits : un paquet de flash cards débité puis échoué est
 // recrédité (l'élève ne perd jamais une requête payée à cause d'une panne IA).
-const { COSTS, consumeCredits, refundCredits } = require('./_credits');
+const { COSTS, consumeCredits, refundCredits, traceRefundFailure } = require('./_credits');
 
 /* ✅ v8.54a — VISION : images jointes au chat (« capable d'envoyer des
    images pour qu'il puisse analyser ces images »). Même cascade éprouvée
@@ -765,7 +765,8 @@ module.exports = async function handler(request, response) {
         getAdminServices().db,
         kitUser.uid,
         kitPage === 'chat' ? COSTS.chat : COSTS.resume,
-        kitPage
+        kitPage,
+        { reqId: 'kit:' + kitUser.uid.slice(0, 8) + ':' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8), reason: 'kit_' + kitPage }
       );
     } catch (creditError) {
       console.error('ARV kit credits error:', creditError.message);
@@ -786,11 +787,23 @@ module.exports = async function handler(request, response) {
     const kitHandler = require('../_shared/arvx-ai-handler.js');
     const kitRefund = async () => {
       if (kitCredit.mode === 'premium') return;
+      const refundArgs = {
+        reqId: kitCredit.reqId || null,
+        fromPage: kitCredit.fromPage,
+        fromGlobal: kitCredit.fromGlobal,
+        reason: 'kit_failed'
+      };
       try {
-        await refundCredits(getAdminServices().db, kitUser.uid, kitPage === 'chat' ? COSTS.chat : COSTS.resume, kitPage);
+        await refundCredits(getAdminServices().db, kitUser.uid, kitPage === 'chat' ? COSTS.chat : COSTS.resume, kitPage, refundArgs);
         console.log('[ARV kit] échec kit → crédit remboursé (réserve', kitPage + ')');
       } catch (refundErr) {
         console.error('[ARV kit] remboursement impossible:', refundErr.message);
+        // ✅ mission — jamais silencieux : trace persistée pour récupération
+        await traceRefundFailure(getAdminServices().db, kitUser.uid, {
+          page: kitPage, amount: kitPage === 'chat' ? COSTS.chat : COSTS.resume,
+          fromPage: kitCredit.fromPage, fromGlobal: kitCredit.fromGlobal,
+          reqId: kitCredit.reqId, reason: 'kit_failed', error: refundErr.message
+        });
       }
     };
     try {
@@ -941,6 +954,10 @@ module.exports = async function handler(request, response) {
   }
 
   const uid = user.uid;
+  // ✅ mission — identifiant de requête : relie le débit et son éventuel
+  // remboursement (ledger users/{uid}/credit_ledger) → un même échec ne peut
+  // jamais produire deux remboursements, même en cas de double branche.
+  const creditReqId = uid.slice(0, 8) + ':' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 
   // ═══ Réservation du quota ═══
   let reservation;
@@ -953,7 +970,7 @@ module.exports = async function handler(request, response) {
       const userSnap = await getAdminServices().db.collection('users').doc(uid).get();
       flashPremium = isPremiumUser(userSnap.data() || {});
       if (!flashPremium) {
-        flashResult = await consumeCredits(getAdminServices().db, uid, COSTS.flash, 'flash');
+        flashResult = await consumeCredits(getAdminServices().db, uid, COSTS.flash, 'flash', { reqId: creditReqId + ':flash', reason: 'flash_generation' });
       }
     } catch (creditError) {
       console.error('ARV flash credits error:', creditError.message);
@@ -976,7 +993,9 @@ module.exports = async function handler(request, response) {
       remaining: null,
       usageDate: null,
       flashMode: true,
-      flashRemaining: flashPremium ? null : (flashResult ? flashResult.remaining : null)
+      flashRemaining: flashPremium ? null : (flashResult ? flashResult.remaining : null),
+      // ✅ mission — poches réellement débitées (pour un remboursement exact)
+      flashCredit: flashResult && flashResult.allowed ? { fromPage: flashResult.fromPage, fromGlobal: flashResult.fromGlobal, reqId: flashResult.reqId } : null
     };
   } else {
     try {
@@ -992,11 +1011,13 @@ module.exports = async function handler(request, response) {
         try {
           // ⚡ v8.64a — CRÉDITS PAR PAGE : la discussion consomme la réserve « chat »
           // (aiCreditsChat) d'abord, puis l'ancienne réserve globale héritée.
-          const creditResult = await consumeCredits(getAdminServices().db, uid, COSTS.chat, 'chat');
+          const creditResult = await consumeCredits(getAdminServices().db, uid, COSTS.chat, 'chat', { reqId: creditReqId + ':chat', reason: 'chat_message' });
           if (creditResult.allowed) {
             reservation.limitReached = false;
             reservation.creditMode = true;
             reservation.creditRemaining = creditResult.remaining;
+            // ✅ mission — poches réellement débitées (pour un remboursement exact)
+            reservation.chatCredit = { fromPage: creditResult.fromPage, fromGlobal: creditResult.fromGlobal, reqId: creditResult.reqId };
           }
         } catch (creditError) {
           console.error('ARV credits error:', creditError.message);
@@ -1122,16 +1143,44 @@ module.exports = async function handler(request, response) {
     /* ✅ v8.77a — paquet flash débité mais échoué → recrédité (jamais de perte) */
     if (reservation?.flashMode && !reservation?.premium) {
       try {
-        await refundCredits(getAdminServices().db, uid, COSTS.flash, 'flash');
-      } catch (_) {}
+        await refundCredits(getAdminServices().db, uid, COSTS.flash, 'flash', {
+          reqId: reservation.flashCredit ? reservation.flashCredit.reqId : null,
+          fromPage: reservation.flashCredit ? reservation.flashCredit.fromPage : undefined,
+          fromGlobal: reservation.flashCredit ? reservation.flashCredit.fromGlobal : undefined,
+          reason: 'flash_generation_failed'
+        });
+      } catch (refundErr) {
+        console.error('[ARV] remboursement flash impossible:', refundErr.message);
+        await traceRefundFailure(getAdminServices().db, uid, {
+          page: 'flash', amount: COSTS.flash,
+          fromPage: reservation.flashCredit ? reservation.flashCredit.fromPage : 0,
+          fromGlobal: reservation.flashCredit ? reservation.flashCredit.fromGlobal : 0,
+          reqId: reservation.flashCredit ? reservation.flashCredit.reqId : null,
+          reason: 'flash_generation_failed', error: refundErr.message
+        });
+      }
     }
     /* ✅ v10.20 — crédit « chat » débité (creditMode) puis échec IA → remboursé
        dans la même poche. Même règle que le flash : une génération qui échoue
        ne coûte rien (le message de repli n'est pas une génération). */
     if (reservation?.creditMode && !reservation?.premium) {
       try {
-        await refundCredits(getAdminServices().db, uid, COSTS.chat, 'chat');
-      } catch (_) {}
+        await refundCredits(getAdminServices().db, uid, COSTS.chat, 'chat', {
+          reqId: reservation.chatCredit ? reservation.chatCredit.reqId : null,
+          fromPage: reservation.chatCredit ? reservation.chatCredit.fromPage : undefined,
+          fromGlobal: reservation.chatCredit ? reservation.chatCredit.fromGlobal : undefined,
+          reason: 'chat_generation_failed'
+        });
+      } catch (refundErr) {
+        console.error('[ARV] remboursement chat impossible:', refundErr.message);
+        await traceRefundFailure(getAdminServices().db, uid, {
+          page: 'chat', amount: COSTS.chat,
+          fromPage: reservation.chatCredit ? reservation.chatCredit.fromPage : 0,
+          fromGlobal: reservation.chatCredit ? reservation.chatCredit.fromGlobal : 0,
+          reqId: reservation.chatCredit ? reservation.chatCredit.reqId : null,
+          reason: 'chat_generation_failed', error: refundErr.message
+        });
+      }
     }
 
     // Fallback local

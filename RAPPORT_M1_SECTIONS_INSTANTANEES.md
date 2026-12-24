@@ -133,6 +133,51 @@ Le diff intégral est consultable dans le commit unique de la branche (`git show
 4. Générer des flashcards depuis la matière nouvellement visible (1 crédit flash, avec autorisation) → les sections y sont proposées.
 5. Double-fire simulé : couper le réseau juste après un clic de création, rétablir, laisser la retente → une seule section en base.
 
+---
+
+## RÉVISION 2 — Corrections suite à la revue du directeur technique (même branche)
+
+La revue indépendante a relevé **deux défauts** et **un point de vigilance**. Les trois corrections sont appliquées sur `fix/instant-sections-counter` (un commit de révision, aucune fusion, aucun déploiement).
+
+### R-1. Idempotence concurrente de `quickAddSection()` — `api/progress.js`
+
+**Défaut confirmé** : dans la transaction, la rencontre d'un `creationOps/{opId}` déjà enregistré faisait un simple `return` ; la fonction poursuivait avec ses variables **locales** de la deuxième exécution — et pouvait retourner les identifiants d'un chapitre qu'elle avait réservé mais **jamais créé** (les deux exécutions peuvent réserver des ID de chapitre différents avant la contention).
+
+**Correction** : la transaction capture désormais `replayedOp = opSnap.data()` ; après le commit, si `replayedOp` est présent, la fonction retourne immédiatement les **véritables** `subject`, `chapterId`, `chapterTitle`, `sectionId`, `createdChapter` (et `subjectLabel`, `classifiedLocally`, contenu) de l'opération enregistrée, avec `replayed: true`. **Aucun** incrément de compteur, **aucun** `markDailyActivity` (rien n'a été créé par la reprise — la statistique quotidienne reste exacte). L'invalidation du cache dashboard est conservée (cette instance peut servir un état antérieur). Les données enregistrées proviennent du **même commit** que la section (atomicité) → la réponse de reprise pointe nécessairement vers des documents réellement existants.
+
+### R-2. Test 13 renforcé — `tests/instant-sections-counter.test.js`
+
+Le test ne se contentait pas de comparer les `sectionId` (ce qui masquait le défaut : l'ID de section est déterministe même quand le `chapterId` est faux). Il vérifie désormais : mêmes identités des deux côtés (`sectionId` **+** `chapterId` **+** matière) ; exactement **une** réponse `replayed: true` ; **existence réelle** du chapitre et de la section retournés dans la base ; **un seul** document section ; **un seul** chapitre créé (aucun chapitre fantôme) ; **un seul** incrément (compteur = 1) ; `markDailyActivity` non incrémenté par la reprise (`sectionsCreated` total = 1) ; conflit détecté et rejoué.
+
+### R-3. Suppression concurrente — `deleteSection()`
+
+**Défaut** : l'existence de la section n'était vérifiée qu'**avant** la transaction (fenêtre TOCTOU) — deux suppressions concurrentes pouvaient toutes deux décrémenter.
+
+**Correction** : la transaction lit **le chapitre ET la section** (lectures avant écritures) ; si la section n'existe plus, elle s'arrête **sans décrémenter** et la fonction renvoie `{ success: true, alreadyDeleted: true }` (réponse cohérente, l'état demandé est atteint — jamais d'erreur pour un état déjà obtenu). Le 404 initial est conservé pour le cas évident hors course. **Nouveau test 16** : deux suppressions concurrentes du même document → aucune erreur ; exactement une réponse `alreadyDeleted: true` ; une seule suppression effective ; **un seul** décrément (2→1) ; compteur final == nombre réel de sections ; l'autre section intacte.
+
+### R-4. Recalcul historique sécurisé — `scripts/recount-sections.js`
+
+**Point de vigilance confirmé** : l'application écrivait `sectionsCount = valeur mesurée pendant la SIMULATION` — si des sections étaient créées/supprimées entre le comptage et l'application, le nombre obsolète écrasait un compteur pourtant correct.
+
+**Correction** : l'application est désormais **transactionnelle** — pour chaque chapitre en écart, la transaction relit le chapitre et **recompte les sections réelles au moment de l'écriture** (`realNow`) ; le nombre de la simulation n'est **jamais** appliqué tel quel. Trois issues possibles par chapitre : corrigé vers la valeur actuelle ; « déjà cohérent » (l'écart a été résolu entre-temps) ; corrigé avec mention explicite « l'écart avait bougé depuis la simulation ». **Condition opérationnelle** documentée dans l'outil et le test 17 : n'appliquer que dans une fenêtre calme des comptes ciblés (idéalement via `--uid` hors activité). La simulation reste le comportement par défaut ; `--apply --yes` requis.
+
+### Bilan de la révision
+
+```
+npm test → exit 0
+└─ tests/instant-sections-counter.test.js : 73 vérifications (54 → 73 : +9 test 13 renforcé,
+   +7 test 16 suppression concurrente, +7 test 17 contrat outil recalcul −1 ajusté)   ✅
+```
+
+`node --check` : `api/progress.js` et `scripts/recount-sections.js` OK. Fichiers touchés par la révision : `api/progress.js`, `scripts/recount-sections.js`, `tests/instant-sections-counter.test.js`, le présent rapport. Les pages, l'IA, les crédits, les quotas et les règles restent inchangés.
+
+### Limites restantes (révision 2)
+
+1. La preuve reste un harnais fidèle aux sémantiques Firestore (versions, contention, atomicité), pas Firestore réel — le protocole live (§8) demeure la preuve finale. Le test 16 repose sur le même modèle de contention que le test 13 (déterministe via le séquencement des commits).
+2. `alreadyDeleted: true` : champ additionnel dans la réponse de `deleteSection` (succès idempotent) — les clients existants qui ne lisent que `success` sont inchangés.
+3. La lecture d'une requête (`tx.get(query)`) dans les transactions Firestore est supportée par le SDK admin mais rend l'application légèrement plus coûteuse par chapitre (relecture complète des sections d'un chapitre — volumétrie faible : quelques sections par chapitre).
+4. La condition opérationnelle « fenêtre calme » reste une recommandation de procédure (la transaction rend l'écriture sûre même en dehors, mais minimise les « recomptés à la volée »).
+
 ## 9. Statut
 
-Correction **terminée et testée sur la branche** — **non fusionnée**, **non déployée**, **aucune migration de production lancée**. En attente de la vérification du directeur technique et de la validation du fondateur.
+Révision 2 **terminée et testée sur la même branche** — **non fusionnée**, **non déployée**, **aucune migration de production lancée**. En attente de la nouvelle vérification du directeur technique et de la validation du fondateur avant toute publication.

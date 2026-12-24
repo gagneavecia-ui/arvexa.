@@ -16,8 +16,15 @@
       du chapitre. Journal des différences SANS donnée personnelle
       (uid tronqué, ids seulement — jamais de titre ni d'email).
    2. MODE APPLICATION (--apply --yes, DOUBLE autorisation explicite) :
-      écrit sectionsCount = nombre réel de documents pour les chapitres en
-      écart (merge — aucun autre champ touché). Aucun lancement automatique :
+      ✅ M1-r2 (revue DT) — l'application est TRANSACTIONNELLE : pour chaque
+      chapitre en écart, le comptage réel est REFAIT AU MOMENT de l'écriture
+      (relecture chapitre + sections dans la transaction). Le nombre mesuré
+      pendant la simulation n'est JAMAIS appliqué tel quel — si des sections
+      ont été créées/supprimées entre-temps (création instantanée, retente,
+      suppression), c'est la valeur ACTUELLE qui est écrite et l'écart est
+      signalé. Condition opérationnelle : n'appliquer que lorsque les comptes
+      ciblés ne créent ni ne suppriment pas de sections (fenêtre calme,
+      idéalement en limitant avec --uid). Aucun lancement automatique :
       cet outil ne s'exécute QUE si un opérateur le lance volontairement.
 
    UTILISATION :
@@ -122,17 +129,45 @@ async function main() {
     const totalDelta = diffs.reduce((s, d) => s + d.delta, 0);
     console.log(`Somme des écarts       : ${totalDelta} (valeur réelle − valeur stockée)`);
     if (APPLY && YES) {
-      console.log('Application : écriture sectionsCount = valeur réelle (merge, autres champs intacts)…');
+      console.log('Application TRANSACTIONNELLE (✅ M1-r2, revue DT) : le comptage réel est REFAIT à l instant de l écriture, pour chaque chapitre — le nombre de la simulation n est JAMAIS appliqué tel quel.');
+      console.log('⚠️ Condition opérationnelle : n appliquer que lorsque les comptes ciblés ne créent ni ne suppriment pas de sections (fenêtre calme — ex. limiter avec --uid à des comptes hors activité). Même si un changement survient pendant l exécution, la transaction écrit la valeur ACTUELLE : aucune donnée obsolète n est appliquée.');
       let fixed = 0;
+      let moved = 0;
+      let coherent = 0;
       for (const d of diffs) {
-        await db.collection('users').doc(d.fullUid)
+        const chRef = db.collection('users').doc(d.fullUid)
           .collection('notebooks').doc(d.subject)
-          .collection('chapters').doc(d.chapterId)
-          .set({ sectionsCount: d.real }, { merge: true });
-        fixed++;
-        console.log(`  ✔ corrigé : ${d.uid} ${d.subject}/${d.chapterId} → ${d.real}`);
+          .collection('chapters').doc(d.chapterId);
+        // ✅ M1-r2 — TRANSACTION : relecture du chapitre + recompte RÉEL des
+        // sections AU MOMENT de l'écriture (les requêtes de lecture sont
+        // supportées dans les transactions). Si des sections ont changé depuis
+        // la simulation, c'est la valeur ACTUELLE qui est écrite — jamais le
+        // nombre (potentiellement obsolète) mesuré pendant la simulation.
+        const applied = await db.runTransaction(async (tx) => {
+          const [chSnap, secsSnap] = await Promise.all([
+            tx.get(chRef),
+            tx.get(chRef.collection('sections'))
+          ]);
+          const realNow = secsSnap.size;
+          const storedNow = Number(chSnap.data()?.sectionsCount || 0);
+          if (storedNow === realNow) return { skip: true, realNow };
+          tx.set(chRef, { sectionsCount: realNow }, { merge: true });
+          return { skip: false, realNow };
+        });
+        if (applied.skip) {
+          coherent++;
+          console.log(`  = déjà cohérent : ${d.uid} ${d.subject}/${d.chapterId} (réel actuel=${applied.realNow}, l écart a été résolu entre-temps)`);
+        } else {
+          fixed++;
+          if (applied.realNow !== d.real) {
+            moved++;
+            console.log(`  ✔ corrigé : ${d.uid} ${d.subject}/${d.chapterId} → ${applied.realNow} (l écart avait bougé depuis la simulation : ${d.real} → ${applied.realNow}, valeur ACTUELLE appliquée)`);
+          } else {
+            console.log(`  ✔ corrigé : ${d.uid} ${d.subject}/${d.chapterId} → ${applied.realNow}`);
+          }
+        }
       }
-      console.log(`TERMINÉ : ${fixed} chapitre(s) corrigé(s).`);
+      console.log(`TERMINÉ : ${fixed} chapitre(s) corrigé(s), ${coherent} déjà cohérent(s)${moved ? `, ${moved} recompté(s) à la volée` : ''}.`);
     } else {
       console.log('Simulation terminée — AUCUNE écriture effectuée.');
       console.log('Pour appliquer : node scripts/recount-sections.js --apply --yes');

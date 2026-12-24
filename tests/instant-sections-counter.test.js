@@ -176,6 +176,19 @@ function storedCounter(uid, subject, chapterId) {
   const rec = FS.store.get(chapterPath(uid, subject, chapterId));
   return rec ? Number(rec.data.sectionsCount || 0) : null;
 }
+function chapterPathOf(uid, subject) { return `users/${uid}/notebooks/${subject}/chapters`; }
+function countChapters(uid, subject) {
+  const prefix = chapterPathOf(uid, subject) + '/';
+  let n = 0;
+  for (const p of FS.store.keys()) if (p.startsWith(prefix) && p.slice(prefix.length).indexOf('/') === -1) n++;
+  return n;
+}
+function dailySectionsCreated(uid) {
+  const prefix = `users/${uid}/dailyActivity/`;
+  let sum = 0;
+  for (const [p, rec] of FS.store) if (p.startsWith(prefix)) sum += Number(rec.data.sectionsCreated || 0);
+  return sum;
+}
 function freshFake() {
   const sv = globalThis.__ARVEXA_ADMIN_TEST_SERVICES;
   sv.db = new FakeFirestore();
@@ -343,7 +356,7 @@ const TEXTE = 'LECON DE TEST M1 : LA GRAVITATION UNIVERSELLE.\nDeux corps s atti
     check('le brouillon COMPTE dans le réel (recalcul inclusif)', countSections(UID, r.subject, r.chapterId) === 1 && storedCounter(UID, r.subject, r.chapterId) === 1);
   }
 
-  console.log('13) Deux créations CONCURRENTES dans le même chapitre (même opId : double-fire)');
+  console.log('13) Deux créations CONCURRENTES dans le même chapitre (même opId : double-fire) — revue DT renforcée');
   {
     const db = freshFake();
     db.commitGate = new Promise((r) => setTimeout(r, 30)); // les DEUX tx lisent avant le 1er commit
@@ -351,10 +364,16 @@ const TEXTE = 'LECON DE TEST M1 : LA GRAVITATION UNIVERSELLE.\nDeux corps s atti
     const pA = quickAddSection(UID, { rawInput: TEXTE, source: 'texte', opId });
     const pB = quickAddSection(UID, { rawInput: TEXTE, source: 'texte', opId });
     const [ra, rb] = await Promise.all([pA.catch((e) => ({ err: e })), pB.catch((e) => ({ err: e }))]);
-    const sameId = ra.sectionId && ra.sectionId === rb.sectionId;
-    check('double-fire même opId : même sectionId (une seule section)', Boolean(sameId), `A=${ra.sectionId} B=${rb.sectionId}`);
-    check('toujours 1 section réelle', countSections(UID, ra.subject, ra.chapterId) === 1);
-    check('compteur = 1 (un seul incrément)', storedCounter(UID, ra.subject, ra.chapterId) === 1);
+    const ids = (r) => [r.subject, r.chapterId, r.sectionId].join('|');
+    check('mêmes identités réelles des deux côtés (sectionId + chapterId + matière)', Boolean(ra.sectionId) && ids(ra) === ids(rb), `A=[${ids(ra)}] B=[${ids(rb)}]`);
+    check('exactement UNE réponse de reprise (replayed:true)', [ra, rb].filter((r) => r.replayed === true).length === 1);
+    const chapterPath = `${chapterPathOf(UID, ra.subject)}/${ra.chapterId}`;
+    check('le chapitre retourné EXISTE réellement (créé par l opération initiale)', Boolean(db.store.get(chapterPath)), chapterPath);
+    check('la section retournée EXISTE réellement (les deux réponses y pointent)', Boolean(db.store.get(`${chapterPath}/sections/${ra.sectionId}`)), `${chapterPath}/sections/${ra.sectionId}`);
+    check('UN SEUL document section créé', countSections(UID, ra.subject, ra.chapterId) === 1, countSections(UID, ra.subject, ra.chapterId));
+    check('UN SEUL chapitre créé (l autre exécution n a pas semé un chapitre fantôme)', countChapters(UID, ra.subject) === 1, countChapters(UID, ra.subject));
+    check('UN SEUL incrément : compteur = 1', storedCounter(UID, ra.subject, ra.chapterId) === 1, storedCounter(UID, ra.subject, ra.chapterId));
+    check('markDailyActivity non incrémenté par la reprise (sectionsCreated total = 1)', dailySectionsCreated(UID) === 1, dailySectionsCreated(UID));
     check('un conflit a bien été détecté et rejoué', db.contentionCount >= 1, db.contentionCount);
     db.commitGate = null;
   }
@@ -387,6 +406,40 @@ const TEXTE = 'LECON DE TEST M1 : LA GRAVITATION UNIVERSELLE.\nDeux corps s atti
     check('serveur : getDashboard reçoit le corps (opts.noCache actif)', /case 'getDashboard':[\s\S]{0,120}getDashboard\(uid, body\)/.test(progSrc));
     check('serveur : cache dashboard invalidé après création', /try \{ DASHBOARD_CACHE\.delete\(uid\); \} catch \(e\) \{\}/.test(progSrc));
     check('serveur : chapitre créé DANS la transaction (plus de set isolé)', !/createdChapter = true;[\s\S]{0,200}await ref\.set\(\{ title: first/.test(progSrc));
+  }
+
+  console.log('16) Deux suppressions CONCURRENTES du même document (✅ M1-r2, revue DT)');
+  {
+    const db = freshFake();
+    const r1 = await quickAddSection(UID, { rawInput: TEXTE, source: 'texte' });
+    const r2 = await quickAddSection(UID, { rawInput: TEXTE + ' seconde section pour la double suppression concurrente du meme document de test.', source: 'texte', subject: r1.subject, chapterId: r1.chapterId });
+    // état initial : 2 sections réelles, compteur 2
+    db.commitGate = new Promise((r) => setTimeout(r, 30)); // les DEUX suppressions lisent avant le 1er commit
+    const pA = deleteSection(UID, { subject: r1.subject, chapterId: r1.chapterId, sectionId: r2.sectionId });
+    const pB = deleteSection(UID, { subject: r1.subject, chapterId: r1.chapterId, sectionId: r2.sectionId });
+    const [da, dB] = await Promise.all([pA.catch((e) => ({ err: e })), pB.catch((e) => ({ err: e }))]);
+    check('aucune erreur des deux côtés (pas de 404 brutal en concurrence)', !da.err && !dB.err && da.success === true && dB.success === true, JSON.stringify([da.err || '', dB.err || '']));
+    check('exactement UNE réponse indique déjà supprimée (alreadyDeleted)', [da, dB].filter((r) => r.alreadyDeleted === true).length === 1, `[${da.alreadyDeleted},${dB.alreadyDeleted}]`);
+    check('la section supprimée n existe plus', countSections(UID, r1.subject, r1.chapterId) === 1, countSections(UID, r1.subject, r1.chapterId));
+    check('l autre section est intacte', Boolean(db.store.get(`${chapterPath(UID, r1.subject, r1.chapterId)}/sections/${r1.sectionId}`)));
+    check('décrément effectué UNE SEULE fois : compteur = 1', storedCounter(UID, r1.subject, r1.chapterId) === 1, storedCounter(UID, r1.subject, r1.chapterId));
+    check('compteur final == nombre réel de sections', storedCounter(UID, r1.subject, r1.chapterId) === countSections(UID, r1.subject, r1.chapterId));
+    check('la seconde suppression a bien détecté le conflit puis arrêté sans décrémenter', db.contentionCount >= 1, db.contentionCount);
+    db.commitGate = null;
+  }
+
+  console.log('17) Contrat de l outil de recalcul (✅ M1-r2) : application transactionnelle, jamais obsolète');
+  {
+    const fs = require('fs');
+    const path = require('path');
+    const tool = fs.readFileSync(path.join(__dirname, '..', 'scripts', 'recount-sections.js'), 'utf8');
+    check('simulation par défaut (aucune écriture sans --apply ET --yes)', /args\.includes\('--apply'\)/.test(tool) && /args\.includes\('--yes'\)/.test(tool) && /SIMULATION \(dry-run, zéro écriture\)/.test(tool));
+    check('l application passe par une transaction Firestore', /db\.runTransaction/.test(tool));
+    check('l application RECOMPTE les sections au moment de l écriture (realNow)', /const realNow = secsSnap\.size;/.test(tool) && /tx\.set\(chRef, \{ sectionsCount: realNow \}/.test(tool));
+    check('le nombre de la simulation n est JAMAIS écrit tel quel', !/sectionsCount: d\.real\b/.test(tool));
+    check('changement entre simulation et application signalé (transparence)', /avait bougé depuis la simulation/.test(tool));
+    check('aucune donnée personnelle dans les journaux (uid tronqué, pas de titre/email)', tool.includes('shortUid(uid)') && !/data\(\)\?\.title/.test(tool) && !/\.email|['"]email['"]|getUser\(|listUsers/.test(tool));
+    check('aucun lancement automatique (pas de cron/HTTP dans l outil)', !/setInterval|exports\.|functions\.|app\.post/.test(tool));
   }
 
   console.log(`\n${passed} vérification(s) passée(s), ${failures} échec(s)`);

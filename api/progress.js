@@ -4465,12 +4465,22 @@ async function quickAddSection(uid, body) {
   //    Lectures AVANT écritures ; Firestore rejoue la transaction en cas de
   //    concurrence (deux onglets / deux requêtes sur le même chapitre).
   let createdChapter = false;
+  let replayedOp = null;
   await db.runTransaction(async (tx) => {
     // — lectures d'abord —
     const chSnap = await tx.get(chapterRef);
     if (opRef) {
       const opSnap = await tx.get(opRef);
-      if (opSnap.exists && opSnap.data()?.sectionId) return; // déjà fait (concurrence)
+      if (opSnap.exists && opSnap.data()?.sectionId) {
+        // ✅ M1-r2 (revue DT) — l'opération initiale a déjà tout écrit : on
+        // CAPTURE les données enregistrées (les VRAIES identités) au lieu de
+        // laisser la fonction retourner les identifiants locaux de cette
+        // seconde exécution (qui peut avoir réservé un chapitre jamais créé).
+        // Les données ci-dessous proviennent du MÊME commit que la section :
+        // elles pointent nécessairement vers des documents existants.
+        replayedOp = opSnap.data();
+        return; // aucune écriture, aucun incrément
+      }
     }
     // — écritures ensuite —
     if (!chSnap.exists) {
@@ -4516,6 +4526,29 @@ async function quickAddSection(uid, body) {
       });
     }
   });
+
+  if (replayedOp) {
+    // ✅ M1-r2 (revue DT) — réponse de reprise : les identités RÉELLES de
+    // l'opération initiale ; PAS de markDailyActivity (rien n'a été créé ici),
+    // PAS d'incrément de compteur. L'invalidation du cache reste utile :
+    // cette instance peut encore servir un dashboard antérieur à la création.
+    try { DASHBOARD_CACHE.delete(uid); } catch (e) {}
+    return {
+      success: true,
+      instant: true,
+      draft: true,
+      creditsCharged: 0,
+      replayed: true,
+      subject: replayedOp.subject,
+      subjectLabel: replayedOp.subjectLabel,
+      chapterId: replayedOp.chapterId,
+      chapterTitle: replayedOp.chapterTitle,
+      sectionId: replayedOp.sectionId,
+      createdChapter: replayedOp.createdChapter === true,
+      classifiedLocally: replayedOp.classifiedLocally === true,
+      section: { title: replayedOp.sectionTitle, rawInput: replayedOp.rawInput }
+    };
+  }
 
   try { await markDailyActivity(uid, { sectionsCreated: 1 }); } catch (e) { /* best-effort */ }
 
@@ -4654,16 +4687,25 @@ async function deleteSection(uid, body) {
     .collection('chapters').doc(chapterId);
 
   const sectionRef = chapterRef.collection('sections').doc(sectionId);
+  // Garde rapide (cas évident) : 404 inchangé pour une section absente dès le départ.
   const snap = await sectionRef.get();
   if (!snap.exists) throw { status: 404, message: 'Section introuvable.' };
 
-  // ✅ M1 — suppression + décrément ATOMIQUES et EXACTS : la transaction
-  // relit le compteur en cas de concurrence (deux suppressions simultanées
-  // → conflit → re-lecture) et ne descend jamais sous zéro (compteur hérité
-  // d'une ancienne écriture fautive). Lectures AVANT écritures.
+  // ✅ M1-r2 (revue DT) — la vérification d'existence EST DANS la transaction :
+  // la transaction lit le chapitre ET la section. Si la section a déjà été
+  // supprimée entre-temps (double suppression concurrente), l'opération
+  // s'arrête SANS décrémenter le compteur et renvoie une réponse cohérente.
+  let alreadyDeleted = false;
   await db.runTransaction(async (tx) => {
+    // — lectures d'abord —
+    const secSnap = await tx.get(sectionRef);
+    if (!secSnap.exists) {
+      alreadyDeleted = true; // disparue sous nos pieds : rien à supprimer, rien à décrémenter
+      return;
+    }
     const chSnap = await tx.get(chapterRef);
     const current = Number(chSnap.data()?.sectionsCount || 0);
+    // — écritures ensuite —
     tx.delete(sectionRef);
     tx.set(chapterRef, {
       sectionsCount: Math.max(0, current - 1),
@@ -4671,7 +4713,9 @@ async function deleteSection(uid, body) {
     }, { merge: true });
   });
 
-  return { success: true };
+  // Réponse cohérente : la suppression a réussi OU la section n'existait plus
+  // (idempotent — l'élève ne voit jamais une erreur pour un état déjà atteint).
+  return { success: true, ...(alreadyDeleted ? { alreadyDeleted: true } : {}) };
 }
 
 async function deleteChapter(uid, body) {

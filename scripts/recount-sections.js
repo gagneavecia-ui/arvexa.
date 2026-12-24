@@ -39,6 +39,17 @@
 const args = process.argv.slice(2);
 const APPLY = args.includes('--apply');
 const YES = args.includes('--yes');
+// ✅ M1.1 — délai facultatif avant la phase d'application (TESTABILITÉ : permet
+// d'injecter une création/suppression concurrente ENTRE la simulation et
+// l'application, pour prouver que la transaction écrit bien la valeur ACTUELLE).
+// Défaut 0 : comportement de production strictement inchangé.
+// Usage : --apply-delay-ms=1500
+const applyDelayMs = (() => {
+  const a = args.find((x) => x.startsWith('--apply-delay-ms='));
+  if (!a) return 0;
+  const n = Number(a.slice('--apply-delay-ms='.length));
+  return Number.isFinite(n) && n > 0 ? Math.min(n, 60000) : 0;
+})();
 const uidFilter = (() => {
   const a = args.find((x) => x.startsWith('--uid='));
   if (!a) return null;
@@ -63,7 +74,10 @@ async function main() {
   }
   const serviceAccount = JSON.parse(credentials);
   const admin = require('firebase-admin');
-  if (!admin.apps.length) admin.initializeApp({ credential: admin.credential.cert(serviceAccount) });
+  // ✅ M1.1 — projectId EXPLICITE (project_id du service account) : méthode
+  // officielle pour connecter l'admin SDK à Firebase Emulator. En production
+  // le comportement est IDENTIQUE (le SDK résolvait déjà ce même project_id).
+  if (!admin.apps.length) admin.initializeApp({ credential: admin.credential.cert(serviceAccount), projectId: serviceAccount.project_id });
   const db = admin.firestore();
 
   console.log(`MODE : ${APPLY && YES ? '⚠️  APPLICATION RÉELLE (--apply --yes)' : 'SIMULATION (dry-run, zéro écriture)'}`);
@@ -97,9 +111,27 @@ async function main() {
 
   async function inspectUser(uid) {
     if (uidFilter && !uidFilter.includes(uid)) return;
-    const notebooksSnap = await db.collection('users').doc(uid).collection('notebooks').get();
-    for (const nb of notebooksSnap.docs) {
-      const chaptersSnap = await nb.ref.collection('chapters').get();
+    // ✅ M1.1 (défaut détecté par l'émulateur) — couverture COMPLÈTE :
+    // (1) les docs matières existants (créés par le suivi d'étude) ET
+    // (2) TOUTES les matières autorisées, MÊME sans document matière :
+    // quickAddSection (v10.21) crée les chapitres directement sous
+    // notebooks/{matière}/chapters SANS créer le document matière, et
+    // getDashboard parcourt lui-même toutes les matières autorisées
+    // (api/progress.js) — le recalcul doit couvrir au moins autant.
+    // Liste alignée sur ALLOWED_SUBJECTS (api/progress.js, v8.47a) :
+    // à maintenir en cas d'évolution des matières.
+    const M11_SUBJECTS = ['mathematiques', 'physique', 'chimie', 'svt',
+      'philosophie', 'histoire', 'geographie', 'anglais',
+      'francais', 'informatique', 'technologie', 'economie',
+      'espagnol', 'allemand', 'education_civique', 'arts'];
+    const notebooksCol = db.collection('users').doc(uid).collection('notebooks');
+    const notebooksSnap = await notebooksCol.get();
+    const subjectRefs = notebooksSnap.docs.map((nb) => nb.ref);
+    for (const s of M11_SUBJECTS) {
+      if (!notebooksSnap.docs.some((nb) => nb.id === s)) subjectRefs.push(notebooksCol.doc(s));
+    }
+    for (const nb of subjectRefs) {
+      const chaptersSnap = await nb.collection('chapters').get();
       for (const ch of chaptersSnap.docs) {
         chaptersChecked++;
         let real = 0;
@@ -131,6 +163,10 @@ async function main() {
     if (APPLY && YES) {
       console.log('Application TRANSACTIONNELLE (✅ M1-r2, revue DT) : le comptage réel est REFAIT à l instant de l écriture, pour chaque chapitre — le nombre de la simulation n est JAMAIS appliqué tel quel.');
       console.log('⚠️ Condition opérationnelle : n appliquer que lorsque les comptes ciblés ne créent ni ne suppriment pas de sections (fenêtre calme — ex. limiter avec --uid à des comptes hors activité). Même si un changement survient pendant l exécution, la transaction écrit la valeur ACTUELLE : aucune donnée obsolète n est appliquée.');
+      if (applyDelayMs > 0) {
+        console.log(`⏳ Délai de test avant application : ${applyDelayMs} ms (fenêtre pour injecter un changement concurrent — usage test uniquement).`);
+        await new Promise((r) => setTimeout(r, applyDelayMs));
+      }
       let fixed = 0;
       let moved = 0;
       let coherent = 0;

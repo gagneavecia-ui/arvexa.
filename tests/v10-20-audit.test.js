@@ -87,13 +87,17 @@ function makeReq({ method = 'GET', url = '/api/health', headers = {} } = {}) {
   check('remboursé sur épreuve indisponible', /refundExamCredit\(\);[\s\S]{0,160}unavailable: true/.test(srcEx));
   check('garde anti double-remboursement', srcEx.includes('creditMode = false'));
 
-  console.log('5) arv-progress.html — drapeau pipelineOcrBilled');
+  console.log('5) arv-progress.html — source de facturation (évolué en v10.21)');
   const srcP = require('fs').readFileSync(path.join(__dirname, '..', 'arv-progress.html'), 'utf8');
-  check('drapeau posé sur les modes photos/pdf', srcP.includes("acJob.kind === 'photos' || acJob.kind === 'pdf'") && srcP.includes('pipelineOcrBilled'));
+  /* ✅ mis à jour v10.21 : le drapeau pipelineOcrBilled a été remplacé par la
+     source riche (acSourceKind → quickAddSection), qui porte la MÊME garantie
+     (photos/pdf-scan = OCR déjà débité → compensation serveur). */
+  check('source de facturation posée (acSourceKind → quickAddSection)',
+    srcP.includes('source: acSourceKind') && srcP.includes("callApi('quickAddSection'"));
 
   console.log('6) progress.js — compensation serveur');
   const srcPr = require('fs').readFileSync(path.join(__dirname, '..', 'api', 'progress.js'), 'utf8');
-  check('compensation conditionnée à creditMode', /pipelineOcrBilled\) === 1 && quota && quota\.creditMode/.test(srcPr));
+  check('compensation conditionnée à creditMode', /s\.ocrBilled === true && quota && quota\.creditMode/.test(srcPr) || /pipelineOcrBilled\) === 1 && quota && quota\.creditMode/.test(srcPr));
   check('remboursement réserve resume', srcPr.includes("refundCredits(getAdminServices().db, uid, COSTS.resume, 'resume')"));
 
   console.log('7) arvexa-extract-tracker.js — seed temps réel');

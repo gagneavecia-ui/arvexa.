@@ -830,6 +830,11 @@ window.ARVX_SND = (function () {
   async function generateDeck() {
     const user = auth.currentUser;
     if (!user) {
+      /* ✅ v10.21 — déconnexion passagère : PAS de renvoi login brutal. */
+      if (window.ARVEXA_SESSION && ARVEXA_SESSION.state === 'loose') {
+        alert('Reconnexion en cours — réessaie dans quelques secondes.');
+        return;
+      }
       try { sessionStorage.setItem('redirectAfterLogin', 'flashcards.html'); } catch (e) {}
       window.location.href = 'login.html';
       return;
@@ -1208,6 +1213,7 @@ window.ARVX_SND = (function () {
 </script>
 
 <script src="arvexa-refresh.js" defer></script><!-- ✅ v8.82 — bouton ↻ universel -->
+<script src="arvexa-session-guard.js" defer></script><!-- ✅ v10.21 — ANTI-DÉCONNEXION INVOLONTAIRE : stabilisateur + marqueur + keepalive du jeton -->
 <script src="arvexa-credits.js" defer></script><!-- ✅ v8.89 — solde de requêtes TEMPS RÉEL propagé -->
 <script type="module" src="./arvexa-paywall.js"></script><!-- ✅ v8.85 — pop-up requêtes uniforme (design déconnexion) -->
 <script type="module" src="./arvexa-confirm.js"></script>

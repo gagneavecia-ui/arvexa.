@@ -1607,6 +1607,12 @@
   async function startCheckout(body, btn) {
     const user = auth.currentUser;
     if (!user) {
+      /* ✅ v10.21 — déconnexion passagère : PAS de renvoi login brutal, la
+         session se réinstalle seule dans la quasi-totalité des cas. */
+      if (window.ARVEXA_SESSION && ARVEXA_SESSION.state === 'loose') {
+        showBanner('Reconnexion en cours — réessaie dans quelques secondes.');
+        return;
+      }
       try { sessionStorage.setItem('redirectAfterLogin', 'marketplace.html'); } catch (e) {}
       window.location.href = 'login.html';
       return;
@@ -1733,6 +1739,12 @@
     a.addEventListener('click', (e) => {
       const user = auth.currentUser;
       if (!user) {
+        /* ✅ v10.21 — null passager : on NE ferme PAS la page vers login. */
+        if (window.ARVEXA_SESSION && ARVEXA_SESSION.state === 'loose') {
+          e.preventDefault();
+          showBanner('Reconnexion en cours — réessaie dans quelques secondes.');
+          return;
+        }
         /* Pas connecté : on demande la connexion (comme pour l'Auto). */
         e.preventDefault();
         try { sessionStorage.setItem('redirectAfterLogin', 'marketplace.html'); } catch (err) {}
@@ -1819,6 +1831,13 @@
     try { if (window.__arvexaBootHide) window.__arvexaBootHide(); } catch (e) {}
     refreshManualLinks();
     if (!user) {
+      /* ✅ v10.21 — ANTI-DÉCONNEXION : un null PASSAGER (fenêtre « loose » du
+         session-guard) ne peint PAS une déconnexion — on attend la
+         restauration (l'élève ne voit rien, les soldes restent affichés). */
+      if (window.ARVEXA_SESSION && ARVEXA_SESSION.state === 'loose') {
+        try { if (window.ARVSkel) ARVSkel.settled('balance'); } catch (e) {}
+        return;
+      }
       $('creditsChipValue').textContent = '—';
       $('cntResume').textContent = '—';
       $('cntExam').textContent = '—';
@@ -2000,6 +2019,12 @@
 
   function openRechargeModal() {
     if (!auth.currentUser) {
+      /* ✅ v10.21 — déconnexion passagère : la modale attend la restauration
+         au lieu d'éjecter l'élève vers login. */
+      if (window.ARVEXA_SESSION && ARVEXA_SESSION.state === 'loose') {
+        showBanner('Reconnexion en cours — réessaie dans quelques secondes.');
+        return;
+      }
       try { sessionStorage.setItem('redirectAfterLogin', 'marketplace.html'); } catch (e) {}
       window.location.href = 'login.html';
       return;
@@ -2091,6 +2116,7 @@
 <!-- ✅ v10.5 — install-banner.js supprimé : le code est fusionné dans
      register-sw.js (chargé par toutes les pages). -->
 <script src="arvexa-data.js"></script>
+<script src="arvexa-session-guard.js" defer></script><!-- ✅ v10.21 — ANTI-DÉCONNEXION INVOLONTAIRE : stabilisateur de session + marqueur + keepalive du jeton (Marketplace n'embarquait pas auth-guard.js → un null passager du jeton déconnectait l'élève) -->
 <script src="arvexa-credits.js" defer></script><!-- ✅ v9.7 — solde de requêtes TEMPS RÉEL : la boutique sème le stock partagé (seed) et repeigne ses compteurs instantanément sur les événements arvexa:credits (achat validé, consommation sur une autre page, autre onglet) -->
 <script src="arvexa-refresh.js" defer></script><!-- ✅ v8.82 — bouton ↻ universel -->
   <script>try{ARVData.restore('marketplace')}catch(e){}</script>

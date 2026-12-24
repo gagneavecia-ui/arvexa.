@@ -1341,7 +1341,7 @@ main {
 .mode-card .mode-name { font-size: 13.5px; font-weight: 700; letter-spacing: -0.01em; }
 
 .mode-card .mode-desc { font-size: 11px; color: var(--text-muted); line-height: 1.45; }
-/* ✅ v10.15 — pastille de LIMITE sur chaque mode (4000 mots / 2 images / 10 pages) */
+/* ✅ v10.15 — pastille de LIMITE sur chaque mode (4000 mots / 2 images / 3 pages) */
 .mode-card .mode-limit {
   display: inline-flex; align-items: center; gap: 4px;
   margin-top: 7px; padding: 3px 9px; border-radius: 999px;
@@ -3857,16 +3857,21 @@ const MIN_CONTENT_LENGTH = 40;
 // ✅ v10.15 — LIMITES PAR MODE (demande propriétaire : « si le cours a été mis
 // par texte on limite le nombre de mots à 4000, si c'est par PDF 10 pages
 // sélectionnées, si c'est images 2 images ») :
-//   · AC_MAX_WORDS      → modes TEXTE et VOCAL (compteur en mots) ;
+//   · AC_MAX_WORDS      → modes TEXTE et VOCAL (compteur en mots) — INCHANGÉS ;
 //   · AC_MAX_IMAGES     → mode PHOTOS (2 images, téléversées SANS extraction
 //     de mots : l'élève valide 2 cases « téléchargée » puis appuie sur
 //     « Continuer » pour lancer le résumé) ;
-//   · AC_MAX_PAGES      → mode PDF (l'élève CHOISIT ses pages, max 10) ;
+//   · AC_MAX_PAGES      → mode PDF (l'élève CHOISIT ses pages) ;
 //   · MAX_CONTENT_LENGTH → filet de sécurité en caractères, aligné serveur.
-const MAX_CONTENT_LENGTH = 40000;
+// ✅ v10.21 — AJUSTEMENTS (demande propriétaire) : PDF réduit à 3 pages
+// choisies pour garantir la fluidité, plafond du PDF porté à 8 000 mots
+// (l'OCR/extraction ramène plus de texte qu'un cours tapé) ; TEXTE et
+// VOCAL restent strictement identiques (4 000 mots).
+const MAX_CONTENT_LENGTH = 60000;
 const AC_MAX_WORDS = 4000;
 const AC_MAX_IMAGES = 2;
-const AC_MAX_PAGES = 10;
+const AC_MAX_PAGES = 3;
+const AC_PDF_MAX_WORDS = 8000;
 const AC_TEXT_MAX_CHARS = 32000;   // garde-fou ~4000 mots (textarea texte/vocal)
 
 function acCountWords(t) { const w = String(t || '').trim().split(/\s+/).filter(Boolean); return w.length; }
@@ -5424,57 +5429,55 @@ const MM_CW = 168, MM_CH = 88;
 const MM_R1 = 235;   // rayon carte mère → branches
 const MM_R2 = 175;   // rayon branche → enfants
 
-// Arbre plat avec parentId : carte mère (n0) → branches (s*) → enfants (s*k*)
+// Arbre plat avec parentId : carte mère (n0) → FILLES (s*) reliées DIRECTEMENT
+// à la mère (✅ v10.21 — demande propriétaire : « une ligne horizontale de la
+// carte mère pour produire des cartes filles, chaque carte fille rattachée à
+// la carte mère — tout sera connecté et relié », 12 cartes maximum). Les
+// anciennes cartes à sous-niveaux sont APLATIES : leurs enfants remontent au
+// rang de filles (plafond 11 filles = 12 cartes totales).
 function mmTreeNodes(mm) {
   const nodes = [{
     id: 'n0', level: 0, idx: 0, parentId: null, color: null,
     title: String(mm.idea || ''), detail: String(mm.detail || ''), signif: String(mm.signif || '')
   }];
-  let idx = 1;
-  safeArray(mm.steps).forEach((st, i) => {
+  const flat = [];
+  safeArray(mm.steps).slice(0, 11).forEach((st) => {
+    if (String(st.title || '').trim()) flat.push({ title: st.title, detail: st.detail, signif: st.signif });
+  });
+  // ancien format (branches → enfants) : les enfants deviennent des filles
+  const extra = [];
+  safeArray(mm.steps).forEach((st) => {
+    safeArray(st.children || st.sub || []).forEach((k) => extra.push(k));
+  });
+  while (flat.length < 11 && extra.length) {
+    const k = extra.shift();
+    if (k && String(k.title || '').trim()) flat.push({ title: k.title, detail: k.detail, signif: k.signif });
+  }
+  flat.forEach((st, i) => {
     const col = MM_COLORS[i % MM_COLORS.length];
-    // ✅ v8.73a — colorIdx : la teinte est référencée par INDEX et appliquée
-    // en CSS (.mmap-card[data-mm="N"]) — plus de couleur inline figée. Les
-    // textes pastel clairs (#BFD7FA…) restaient illisibles en mode clair.
     nodes.push({ id: `s${i}`, level: 1, idx: idx++, parentId: 'n0', color: col, colorIdx: i % MM_COLORS.length,
       title: String(st.title || ''), detail: String(st.detail || ''), signif: String(st.signif || '') });
-    safeArray(st.children).forEach((k, ki) => {
-      nodes.push({ id: `s${i}k${ki}`, level: 2, idx: idx++, parentId: `s${i}`, color: col, colorIdx: i % MM_COLORS.length,
-        title: String(k.title || ''), detail: String(k.detail || ''), signif: String(k.signif || '') });
-    });
   });
   return nodes;
 }
 
-// ✅ v8.43 — LIAISON HIÉRARCHIQUE RADIALE : carte mère au centre, branches
-// réparties uniformément AUTOUR d'elle (première en haut, sens horaire —
-// reproduction conforme à la capture), enfants en éventail au-delà de leur
-// branche. Propre et aligné par construction.
+// ✅ v10.21 — DISPOSITION EN LIGNE HORIZONTALE : la carte mère au-dessus,
+// centrée au-dessus de la ligne ; les cartes filles alignées DE GAUCHE À
+// DROITE sur une seule rangée, chacune reliée DIRECTEMENT à la mère. Le
+// pan/zoom existant permet de tout parcourir quand la ligne dépasse l'écran.
 function mmLayout(mm, saved) {
   const nodes = mmTreeNodes(mm);
-  const branches = nodes.filter((n) => n.level === 1);
-  const cx = 0, cy = 0; // centre = carte mère (au centre du monde)
+  const daughters = nodes.filter((n) => n.level === 1);
   const root = nodes[0];
-  root.x = cx - MM_CW / 2; root.y = cy - MM_CH / 2;
+  root.x = -MM_CW / 2; root.y = -MM_CH / 2; // carte mère au centre horizontal (0,0)
 
-  const spread = (2 * Math.PI) / Math.max(3, branches.length); // écart angulaire
-  branches.forEach((br, i) => {
-    // première branche en HAUT (-90°), répartition horaire uniforme
-    const ang = -Math.PI / 2 + i * spread;
-    const bx = cx + Math.cos(ang) * MM_R1;
-    const by = cy + Math.sin(ang) * MM_R1;
-    br.x = bx - MM_CW / 2; br.y = by - MM_CH / 2;
-
-    const kids = nodes.filter((n) => n.parentId === br.id);
-    kids.forEach((k, ki) => {
-      const n = kids.length;
-      // éventail centré sur la direction de la branche (± 24°)
-      const off = (ki - (n - 1) / 2) * (24 * Math.PI / 180);
-      const ka = ang + off;
-      const kx = cx + Math.cos(ka) * (MM_R1 + MM_R2);
-      const ky = cy + Math.sin(ka) * (MM_R1 + MM_R2);
-      k.x = kx - MM_CW / 2; k.y = ky - MM_CH / 2;
-    });
+  const GAP = 26;
+  const rowW = daughters.length * MM_CW + Math.max(0, daughters.length - 1) * GAP;
+  const ROW_Y = MM_CH + 150; // la ligne des filles sous la mère
+  const startX = -rowW / 2;
+  daughters.forEach((d, i) => {
+    d.x = startX + i * (MM_CW + GAP);
+    d.y = ROW_Y;
   });
 
   // ✅ positions DÉPLACÉES = coordonnées FINALES ABSOLUES (l'élève retrouve
@@ -5552,7 +5555,7 @@ function renderMindmap(mm, posKey) {
   return {
     html: `
     <div class="content-section" style="margin-top:2px;">
-      <div class="content-section-title"><i class="fas fa-link"></i>Carte mentale — liaison hiérarchique <span class="count">${nodes.length} cartes</span></div>
+      <div class="content-section-title"><i class="fas fa-link"></i>Carte mentale — ligne horizontale reliée <span class="count">${nodes.length} cartes</span></div>
       <div class="mmap-wrap" data-mmap>
         <div class="mmap-hint"><i class="fas fa-hand-pointer"></i> Glisse pour déplacer · touche une bulle pour son explication</div>
         <div class="mmap-world" style="width:${Math.round(W)}px;height:${Math.round(H)}px;">
@@ -5566,7 +5569,7 @@ function renderMindmap(mm, posKey) {
           <button type="button" data-mm-zoom="fs" aria-label="Plein écran"><i class="fas fa-expand"></i></button>
         </div>
       </div>
-      <div class="mmap-summit" style="margin-top:12px;"><i class="fas fa-diagram-project"></i> La carte mère reste au centre : chaque branche rayonne autour d'elle avec sa couleur. Déplace les cartes comme tu veux — plein écran pour te concentrer.</div>
+      <div class="mmap-summit" style="margin-top:12px;"><i class="fas fa-diagram-project"></i> La carte mère est posée au-dessus de la ligne : chaque carte fille est reliée directement à elle (12 cartes maximum). Déplace les cartes comme tu veux — plein écran pour te concentrer.</div>
     </div>
   `,
     byId, idea: String(mm.idea || ''), posKey: String(posKey || '')
@@ -5613,8 +5616,8 @@ function openMindmapModal(nd, meta) {
   const det = String(nd.detail || '').trim();
   const sig = String(nd.signif || '').trim();
   const pos = nd.level === 0
-    ? 'Carte mère — au centre de la carte'
-    : (nd.level === 1 ? `Branche · ${idea}` : `Détail de branche · ${idea}`);
+    ? 'Carte mère — au-dessus de la ligne'
+    : `Carte fille · reliée à « ${idea} »`;
   openModal(`
     <div class="modal dicta-modal">
       <button class="modal-close"><i class="fas fa-times"></i></button>
@@ -5975,21 +5978,42 @@ async function renderSectionView(params) {
     // parties manquantes sont régénérées, puis la vue se repeint).
     const comp = analysisCompleteness(a, profile);
     const sigMode = comp.all ? 'complete' : 'partial';
-    container.innerHTML = renderAnalysis(a, profile, { noQuestions: true, signature: sigMode });
+    /* ✅ v10.21 — RÉSUMÉ INSTANTANÉ : pour une section BROUILLON (créée
+       instantanément, analyse pas encore lancée), un encart explicite
+       présente le principe : le contenu est là, le bouton lance l'analyse. */
+    const draftBanner = (s.analysisStatus === 'draft' && !a.explanation) ? `
+      <div class="content-section" style="margin-top:2px;">
+        <div class="block" style="border-left:4px solid var(--accent,#2f8f9d);">
+          <div class="block-head"><i class="fas fa-bolt"></i>Ajout instantané — ton cours est là</div>
+          <div class="block-body">Ton contenu a été ajouté en un instant. Appuie sur <b>« Terminer le résumé »</b> juste en dessous pour lancer l'analyse complète (explication du prof, questionnaires, carte mentale) — 1 requête, tout le processus.</div>
+        </div>
+      </div>` : '';
+    container.innerHTML = draftBanner + renderAnalysis(a, profile, { noQuestions: true, signature: sigMode });
 
     // ✅ v8.48a — « Terminer la section » : finit ce que la 1re passe a laissé
     // en plan (fenêtre TPM saturée, budget) — le contenu est fusionné puis la
     // vue est repeinte avec la signature complète.
     $('finishSectionBtn')?.addEventListener('click', async () => {
       const btn = $('finishSectionBtn');
-      if (btn) { btn.disabled = true; btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Terminaison…'; }
+      if (btn) { btn.disabled = true; btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Analyse en cours…'; }
       try {
-        await callApi('completeSection', { subject, chapterId, sectionId });
-        showToast('Section terminée — résumé complet signé ARVEXA', 'success');
+        const r = await callApi('completeSection', { subject, chapterId, sectionId });
+        /* ✅ v10.21 — le solde suit la facturation de la complétion (sections
+           brouillon) : propagation temps réel à toutes les pages/onglets. */
+        try {
+          if (r && typeof r.creditRemaining === 'number' && !state.isPremium) {
+            if (window.ARVEXA_CREDITS) window.ARVEXA_CREDITS.apply(r.creditRemaining, 'resume');
+            const chipV = $('creditsChipValue');
+            if (chipV) chipV.textContent = String(r.creditRemaining);
+            const chipB = $('creditsChip');
+            if (chipB) chipB.classList.toggle('zero', r.creditRemaining <= 0);
+          }
+        } catch (e0) {}
+        showToast('Résumé terminé — analyse complète signée ARVEXA', 'success');
         await renderSectionView(params);
       } catch (e) {
         showToast(e.message || 'Complétion impossible — réessaie dans un instant', 'error', 5000);
-        if (btn) { btn.disabled = false; btn.innerHTML = '<i class="fas fa-flag-checkered"></i> Terminer'; }
+        if (btn) { btn.disabled = false; btn.innerHTML = '<i class="fas fa-flag-checkered"></i> Terminer le résumé'; }
       }
     });
 
@@ -6292,7 +6316,7 @@ function renderCompletionSignature(opts = {}) {
       <span>Des parties du résumé manquent — termine-la en un tap</span>
     </div>
     <button class="ai-signature-btn" id="finishSectionBtn">
-      <i class="fas fa-flag-checkered"></i> Terminer
+      <i class="fas fa-flag-checkered"></i> Terminer le résumé
     </button>
   </div>`;
 }
@@ -7115,29 +7139,57 @@ async function acOcrImages(images, onProgress, onBatchStart) {
     const r = await window.ARVX_AI.ask('image', { mode: 'ocr', images: imgs });
     return String(r?.data?.text || '').trim();
   };
+  /* ✅ v10.21 — INDICATEUR DE VIE (cause « ça reste bloqué » : la cascade
+     serveur peut prendre jusqu'à ~50 s par essai ; avant, AUCUN mouvement
+     à l'écran pendant ce temps → l'élève croit à un pendage). Un compteur
+     discret rafraîchit le libellé avec le temps écoulé du lot en cours. */
+  let batchTicker = null;
+  const batchStart = (labelBase) => {
+    if (batchTicker) { clearInterval(batchTicker); batchTicker = null; }
+    const t0 = Date.now();
+    const paint = () => {
+      const s = Math.round((Date.now() - t0) / 1000);
+      if (s < 5) return;
+      const txtEl = document.getElementById('acProgTxt');
+      const lbl = `${labelBase} — analyse en cours (${s} s)…`;
+      if (txtEl) txtEl.textContent = lbl;
+      acJob.label = lbl;
+    };
+    batchTicker = setInterval(paint, 4000);
+    if (batchTicker && batchTicker.unref) batchTicker.unref();
+  };
+  const batchStop = () => { if (batchTicker) { clearInterval(batchTicker); batchTicker = null; } };
   const parts = [];
   const failedImages = [];
   for (let b = 0; b < batches.length; b++) {
     if (window.__acJobApi && window.__acJobApi.cancelled()) throw Object.assign(new Error('Annulé'), { code: 'AC_CANCELLED' }); // ✅ v8.40
     if (onBatchStart) onBatchStart(b, batches.length);
+    batchStart('Lecture des images');
     const imgs = batches[b];
     let t = '';
-    for (let tries = 0; tries < 3 && !t; tries++) {
+    /* ✅ v10.21 — 2 essais au lieu de 3 : chaque essai mobilise toute la
+       cascade serveur (~50 s au pire). Trois essais = jusqu'à 2 min 30
+       d'écran figé par lot AVANT le repli image par image — c'était le
+       « ça reste bloqué ». 2 essais + replis = même chance de succès,
+       réaction 40 % plus rapide dans le pire cas. */
+    for (let tries = 0; tries < 2 && !t; tries++) {
       try { t = await askOnce(imgs); }
       catch (e) {
         /* ✅ v10.19 — plus de spin infini : crédits épuisés ('rate') ou refus
            dur ('bad') = arrêt IMMÉDIAT avec message honnête. Avant, ces
-           erreurs étaient avalées et les 3 essais × lots × secours tournaient
+           erreurs étaient avalées et les essais × lots × secours tournaient
            des minutes dans le vide jusqu'au garde-fou 5 min. */
         const c = String((e && e.code) || (e && e.message) || '');
         if (c === 'rate' || c === 'bad') throw e;
-        if (tries < 2) await new Promise((r) => setTimeout(r, 1200));
+        if (tries < 1) await new Promise((r) => setTimeout(r, 1500));
       }
     }
+    batchStop();
     if (!t && imgs.length > 1) {
       const chunk = [];
       for (const im of imgs) {
         if (window.__acJobApi && window.__acJobApi.cancelled()) throw Object.assign(new Error('Annulé'), { code: 'AC_CANCELLED' }); // ✅ v8.40
+        batchStart('Lecture image par image');
         let one = '';
         for (let tries = 0; tries < 2 && !one; tries++) {
           try { one = await askOnce([im]); }
@@ -7148,6 +7200,7 @@ async function acOcrImages(images, onProgress, onBatchStart) {
             if (tries < 1) await new Promise((r) => setTimeout(r, 1200));
           }
         }
+        batchStop();
         if (one) chunk.push(one);
         // ✅ v8.42 — ZÉRO PERTE : une image qui résiste même seule est retenue
         // pour l'ULtime ressaie de fin (sinon elle serait perdue silencieusement)
@@ -7168,6 +7221,7 @@ async function acOcrImages(images, onProgress, onBatchStart) {
     const chunk = [];
     for (const im of failedImages) {
       if (window.__acJobApi && window.__acJobApi.cancelled()) throw Object.assign(new Error('Annulé'), { code: 'AC_CANCELLED' });
+      batchStart('Dernière lecture des pages résistantes');
       let one = '';
       for (let tries = 0; tries < 2 && !one; tries++) {
         try { one = await askOnce([im]); }
@@ -7178,6 +7232,7 @@ async function acOcrImages(images, onProgress, onBatchStart) {
           if (tries < 1) await new Promise((r) => setTimeout(r, 1500));
         }
       }
+      batchStop();
       if (one) chunk.push(one);
     }
     if (chunk.length) {
@@ -7189,6 +7244,7 @@ async function acOcrImages(images, onProgress, onBatchStart) {
   if (!parts.join('\n\n').trim()) {
     throw new Error('Extraction impossible — ces images n\'ont pas pu être lues. Réessaie avec des photos plus nettes ou moins à contre-jour.');
   }
+  batchStop();
   return parts.join('\n\n');
 }
 
@@ -7840,6 +7896,10 @@ function openAddCourseModal(context) {
   const acBody = $('acBody');
   let acText = resumeText;   // texte de la leçon (source de vérité)
   let acMode = null;        // mode actif : 'texte' | 'photos' | 'vocal' | 'pdf'
+  /* ✅ v10.21 — SOURCE du contenu pour le serveur (facturation) :
+     'texte' | 'vocal' | 'photos' | 'pdf-text' | 'pdf-scan'. photos/pdf-scan
+     = l'OCR du kit a DÉJÀ débité 1 requête → la complétion sera compensée. */
+  let acSourceKind = 'texte';
   let stopAcDictation = () => {};
   let acBusy = false;       // extraction OCR/PDF en cours
   // ✅ v8.41 — id de l'entrée de file liée au texte affiché (pour la retirer
@@ -7931,7 +7991,7 @@ function openAddCourseModal(context) {
           <span class="mode-ico"><i class="fas fa-file-pdf"></i></span>
           <span class="mode-name">PDF</span>
           <span class="mode-desc">Choisis les pages à résumer (max 7 Mo)</span>
-          <span class="mode-limit"><i class="fas fa-file-lines"></i> Tes pages · max 10</span>
+          <span class="mode-limit"><i class="fas fa-file-lines"></i> Tes pages · max ${AC_MAX_PAGES} · 8 000 mots</span>
         </button>
       </div>
     `;
@@ -8061,6 +8121,7 @@ function openAddCourseModal(context) {
   // ═══ Mode TEXTE ═══
   function showTextMode() {
     acMode = 'texte';
+    acSourceKind = 'texte'; /* ✅ v10.21 — texte/vocal : inchangés */
     showVerifyMode();
   }
 
@@ -8076,6 +8137,7 @@ function openAddCourseModal(context) {
   // lecture OCR vit DANS le résumé, sans limite de mots affichée).
   function startPhotoPicker() {
     acMode = 'photos';
+    acSourceKind = 'photos'; /* ✅ v10.21 — l'OCR kit débite 1 requête */
     const input = document.createElement('input');
     input.type = 'file';
     input.accept = 'image/*';
@@ -8180,7 +8242,15 @@ function openAddCourseModal(context) {
       acBusy = false;
       acJobStop();
       if (e.code !== 'AC_CANCELLED') {
-        showToast(window.ARVX_AI?.errMessage ? window.ARVX_AI.errMessage(e?.code || '') : (e.message || 'Résumé impossible'), 'error', 5000);
+        /* ✅ v10.21 — PLUS DE MESSAGE MASQUÉ (cause « le service n'est pas
+           disponible » alors que le vrai motif était une extraction
+           impossible) : les erreurs de pipeline portent un message honnête
+           FR — il s'affiche TEL QUE ; seules les erreurs de CODE connu
+           (rate, bad, too_large…) passent par la table de traduction. */
+        const msg = (e && e.code)
+          ? (window.ARVX_AI?.errMessage ? window.ARVX_AI.errMessage(e.code) : String(e.message || 'Résumé impossible'))
+          : String(e.message || (window.ARVX_AI?.errMessage ? window.ARVX_AI.errMessage('ai_error') : 'Résumé impossible'));
+        showToast(msg, 'error', 6500);
         showModeChoice();
       }
     }
@@ -8339,6 +8409,9 @@ function openAddCourseModal(context) {
         if (acJob.cancelled) throw Object.assign(new Error('Annulé'), { code: 'AC_CANCELLED' });
         acJobStep(8 + Math.round((p / Math.max(total, 1)) * 62), `Lecture de la page ${p}/${total}…`);
       }, pages);
+      /* ✅ v10.21 — source pour la facturation : PDF scanné = OCR kit (déjà
+         débité) ; PDF natif = texte extrait (0 OCR). */
+      acSourceKind = res.scanned ? 'pdf-scan' : 'pdf-text';
       if (res.scanned) {
         // PDF scanné : pages rendues en images → OCR (kit IA)
         if (!window.ARVX_AI) throw new Error('Service indisponible.');
@@ -8363,9 +8436,20 @@ function openAddCourseModal(context) {
       if (acJob.cancelled) throw Object.assign(new Error('Annulé'), { code: 'AC_CANCELLED' });
       acJobStep(95, 'Assemblage du texte…');
       acBusy = false;
-      if (text && String(text).trim().length > MAX_CONTENT_LENGTH) {
-        text = String(text).slice(0, MAX_CONTENT_LENGTH);
-        showToast(`Extrait ramené à ${MAX_CONTENT_LENGTH} caractères — le reste peut être ajouté en une 2ᵉ section`, 'info', 5000);
+      /* ✅ v10.21 — PLAFOND PDF À 8 000 MOTS (demande propriétaire) : le texte
+         natif ou l'OCR d'un PDF peut être très long ; au-delà de 8 000 mots on
+         tronque proprement (acClampWords) avec un message honnête — la
+         génération reste fluide et la limite serveur (60 000 caractères)
+         n'est jamais franchie. Modes TEXTE et VOCAL : inchangés. */
+      if (text && String(text).trim()) {
+        const w = acCountWords(String(text));
+        if (w > AC_PDF_MAX_WORDS) {
+          text = acClampWords(String(text), AC_PDF_MAX_WORDS);
+          showToast(`Extrait ramené à ${AC_PDF_MAX_WORDS.toLocaleString('fr-FR')} mots (PDF plafonné) — le reste peut être résumé dans une 2ᵉ sélection`, 'info', 6000);
+        } else if (text.length > MAX_CONTENT_LENGTH) {
+          text = String(text).slice(0, MAX_CONTENT_LENGTH);
+          showToast(`Extrait ramené à ${MAX_CONTENT_LENGTH.toLocaleString('fr-FR')} caractères — le reste peut être ajouté en une 2ᵉ section`, 'info', 5000);
+        }
       }
       acFinishExtraction(text, `PDF — ${pages.length} page${pages.length > 1 ? 's' : ''}`);
     } catch (e) {
@@ -8383,6 +8467,7 @@ function openAddCourseModal(context) {
   // ═══ Mode VOCAL — dictée avec bouton enregistrer ═══
   function showVoiceMode() {
     acMode = 'vocal';
+    acSourceKind = 'vocal'; /* ✅ v10.21 — vocal : inchangé (0 OCR) */
     setSubtitle('Dicte ta leçon — appuie, parle, ré-appuie pour arrêter');
     const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SpeechRecognition) {
@@ -8717,15 +8802,10 @@ function openAddCourseModal(context) {
          « IA indisponible » alors qu'elle revient quelques secondes plus
          tard). Sécurisé : ces erreurs arrivent AVANT toute écriture —
          aucun risque de section en double, aucun crédit consommé. */
-      const submitOnce = () => (isSectionCtx
-        ? callApi('createSection', { subject: submitCtx.subject, chapterId: submitCtx.chapterId, rawInput }, 1, false, { keepalive: true })
-        /* ✅ v10.20 — pipeline photo/PDF : l'OCR a DÉJÀ débité 1 requête (kit).
-           pipelineOcrBilled=1 → le serveur compense la création de section
-           (une seule facturation pour tout le pipeline, règle produit). */
-        : callApi('autoAddSection', {
-            rawInput,
-            pipelineOcrBilled: (acJob.active && (acJob.kind === 'photos' || acJob.kind === 'pdf')) ? 1 : 0
-          }, 1, false, { keepalive: true }));
+      const submitOnce = () => callApi('quickAddSection', Object.assign({
+        rawInput,
+        source: acSourceKind
+      }, isSectionCtx ? { subject: submitCtx.subject, chapterId: submitCtx.chapterId } : {}), 1, false, { keepalive: true });
       result = await submitOnce().catch(async (firstErr) => {
         const st = firstErr && firstErr.status;
         const retryable = st === 503 || st === 502 || (!st && firstErr && firstErr.code !== 'NETWORK_ERROR'
@@ -8771,13 +8851,17 @@ function openAddCourseModal(context) {
         try { localStorage.removeItem(`arvexa_section_draft_${submitCtx.subject}_${submitCtx.chapterId}`); } catch (e) {}
         delete state.cache.chapters[submitCtx.subject];
         delete state.cache.chapter[`${submitCtx.subject}/${submitCtx.chapterId}`];
-        showToast('Section analysée — bon travail !', 'success');
+        /* ✅ v10.21 — RÉSUMÉ INSTANTANÉ : la section s'ouvre sur le contenu
+           de l'élève ; l'analyse complète part du bouton de la section. */
+        showToast('Section créée instantanément ✓ — appuie sur « Terminer le résumé » pour l\'analyse complète', 'success', 7000);
         navigate('section', { subject: submitCtx.subject, chapterId: submitCtx.chapterId, sectionId: result.sectionId });
       } else {
         state.autoAdded = { chapterId: result.chapterId, sectionId: result.sectionId, createdChapter: !!result.createdChapter };
         delete state.cache.chapters[result.subject];
         delete state.cache.chapter[`${result.subject}/${result.chapterId}`];
-        showToast(`ARVEXA : ${result.subjectLabel || 'Matière'} › ${result.chapterTitle || 'Chapitre'}${result.createdChapter ? ' (nouveau chapitre)' : ''} — renomme si tu veux`, 'success', 6000);
+        /* ✅ v10.21 — la matière vient du contexte ou du classifieur local
+           (instantané) : l'élève peut renommer le chapitre si besoin. */
+        showToast(`Section créée instantanément ✓ — ${result.subjectLabel || 'Matière'} › ${result.chapterTitle || 'Chapitre'}${result.createdChapter ? ' (nouveau chapitre)' : ''}. Appuie sur « Terminer le résumé » pour l'analyse complète`, 'success', 7000);
         navigate('section', { subject: result.subject, chapterId: result.chapterId, sectionId: result.sectionId });
       }
     } catch (e) {

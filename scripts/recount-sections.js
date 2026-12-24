@@ -1,0 +1,144 @@
+#!/usr/bin/env node
+/* ═══════════════════════════════════════════════════════════════════
+   ARVEXA — SCRIPTS/RECOUNT-SECTIONS.JS (✅ M1 — NOUVEAU)
+   OUTIL DE RECALCUL SÉCURISÉ DES COMPTEURS "sectionsCount"
+   ═══════════════════════════════════════════════════════════════════
+   Contexte (audit du 24/12/2026, anomalie A-01) : les chapitres créés par
+   quickAddSection avant la correction portent un compteur sectionsCount
+   faux (0 au lieu de 1) → les matières concernées disparaissaient des
+   vues « Mes matières » et du tableau de bord (filtre sectionsCount > 0).
+
+   CE QUE FAIT CET OUTIL :
+   1. MODE SIMULATION (par défaut — DRY-RUN, zéro écriture) :
+      parcourt les utilisateurs (pagination), compte les documents RÉELS
+      de chaque sous-collection sections (y compris les brouillons, qui
+      sont bien présents dans le cahier) et compare au champ sectionsCount
+      du chapitre. Journal des différences SANS donnée personnelle
+      (uid tronqué, ids seulement — jamais de titre ni d'email).
+   2. MODE APPLICATION (--apply --yes, DOUBLE autorisation explicite) :
+      écrit sectionsCount = nombre réel de documents pour les chapitres en
+      écart (merge — aucun autre champ touché). Aucun lancement automatique :
+      cet outil ne s'exécute QUE si un opérateur le lance volontairement.
+
+   UTILISATION :
+     export FIREBASE_ADMIN_CREDENTIALS='{ ...service account json... }'
+     node scripts/recount-sections.js                     # simulation globale
+     node scripts/recount-sections.js --uid=UID1,UID2     # simulation ciblée
+     node scripts/recount-sections.js --limit=200         # plafonner le parcours
+     node scripts/recount-sections.js --apply --yes       # application RÉELLE
+   ═══════════════════════════════════════════════════════════════════ */
+'use strict';
+
+const args = process.argv.slice(2);
+const APPLY = args.includes('--apply');
+const YES = args.includes('--yes');
+const uidFilter = (() => {
+  const a = args.find((x) => x.startsWith('--uid='));
+  if (!a) return null;
+  return a.slice('--uid='.length).split(',').map((s) => s.trim()).filter(Boolean);
+})();
+const limitArg = (() => {
+  const a = args.find((x) => x.startsWith('--limit='));
+  return a ? Number(a.slice('--limit='.length)) || 0 : 0;
+})();
+
+function shortUid(uid) { return String(uid || '').slice(0, 8) + '…'; }
+
+async function main() {
+  if (APPLY && !YES) {
+    console.error('✋ Mode application refusé : --apply exige aussi --yes (double autorisation explicite).');
+    process.exit(2);
+  }
+  const credentials = process.env.FIREBASE_ADMIN_CREDENTIALS;
+  if (!credentials || !credentials.trim()) {
+    console.error('✋ FIREBASE_ADMIN_CREDENTIALS absent — rien à faire. (Aucun accès production depuis cet environnement.)');
+    process.exit(2);
+  }
+  const serviceAccount = JSON.parse(credentials);
+  const admin = require('firebase-admin');
+  if (!admin.apps.length) admin.initializeApp({ credential: admin.credential.cert(serviceAccount) });
+  const db = admin.firestore();
+
+  console.log(`MODE : ${APPLY && YES ? '⚠️  APPLICATION RÉELLE (--apply --yes)' : 'SIMULATION (dry-run, zéro écriture)'}`);
+  if (uidFilter) console.log(`Portée : ${uidFilter.length} utilisateur(s) explicitement sélectionné(s)`);
+  if (limitArg) console.log(`Plafond : ${limitArg} utilisateurs max`);
+
+  let scanned = 0;
+  let chaptersChecked = 0;
+  const diffs = [];
+  let cursor = null;
+
+  while (true) {
+    let q = db.collection('users').orderBy('__name__').limit(300);
+    if (uidFilter) {
+      // Portée explicite : interrogation directe des utilisateurs demandés.
+      for (const uid of uidFilter) await inspectUser(uid);
+      break;
+    }
+    if (cursor) q = q.startAfter(cursor);
+    const snap = await q.get();
+    if (snap.empty) break;
+    for (const u of snap.docs) {
+      await inspectUser(u.id);
+      scanned++;
+      if (limitArg && scanned >= limitArg) break;
+    }
+    if (limitArg && scanned >= limitArg) break;
+    cursor = snap.docs[snap.docs.length - 1];
+    if (snap.size < 300) break;
+  }
+
+  async function inspectUser(uid) {
+    if (uidFilter && !uidFilter.includes(uid)) return;
+    const notebooksSnap = await db.collection('users').doc(uid).collection('notebooks').get();
+    for (const nb of notebooksSnap.docs) {
+      const chaptersSnap = await nb.ref.collection('chapters').get();
+      for (const ch of chaptersSnap.docs) {
+        chaptersChecked++;
+        let real = 0;
+        try {
+          // ✅ M1 — comptage RÉEL par agrégation (brouillons inclus : ils font
+          // partie du cahier). Repli sur size() si l'agrégation est indisponible.
+          const agg = await ch.ref.collection('sections').count().get();
+          real = Number(agg.data().count || 0);
+        } catch (e) {
+          const s = await ch.ref.collection('sections').get();
+          real = s.size;
+        }
+        const stored = Number(ch.data()?.sectionsCount || 0);
+        if (stored !== real) {
+          diffs.push({ uid: shortUid(uid), fullUid: uid, subject: nb.id, chapterId: ch.id, stored, real, delta: real - stored });
+          console.log(`  Δ utilisateur=${shortUid(uid)} matière=${nb.id} chapitre=${ch.id} compteur=${stored} réel=${real} écart=${real - stored}`);
+        }
+      }
+    }
+  }
+
+  console.log('─────────────────────────────────────────────');
+  console.log(`Utilisateurs parcourus : ${scanned}${uidFilter ? ` (+${uidFilter.length} ciblés)` : ''}`);
+  console.log(`Chapitres vérifiés     : ${chaptersChecked}`);
+  console.log(`Écarts détectés        : ${diffs.length}`);
+  if (diffs.length) {
+    const totalDelta = diffs.reduce((s, d) => s + d.delta, 0);
+    console.log(`Somme des écarts       : ${totalDelta} (valeur réelle − valeur stockée)`);
+    if (APPLY && YES) {
+      console.log('Application : écriture sectionsCount = valeur réelle (merge, autres champs intacts)…');
+      let fixed = 0;
+      for (const d of diffs) {
+        await db.collection('users').doc(d.fullUid)
+          .collection('notebooks').doc(d.subject)
+          .collection('chapters').doc(d.chapterId)
+          .set({ sectionsCount: d.real }, { merge: true });
+        fixed++;
+        console.log(`  ✔ corrigé : ${d.uid} ${d.subject}/${d.chapterId} → ${d.real}`);
+      }
+      console.log(`TERMINÉ : ${fixed} chapitre(s) corrigé(s).`);
+    } else {
+      console.log('Simulation terminée — AUCUNE écriture effectuée.');
+      console.log('Pour appliquer : node scripts/recount-sections.js --apply --yes');
+    }
+  }
+  process.exit(0);
+}
+
+main().catch((e) => { console.error('Échec :', e.message || e); process.exit(1); });

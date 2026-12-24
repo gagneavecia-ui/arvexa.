@@ -4993,7 +4993,14 @@ async function buildDashboardClient(uid) {
 async function renderNotebooksView() {
   window.ARVSkel && ARVSkel.gate('dashboard');
   const el = $('view-notebooks');
-  const cached = state.cache.dashboard || dashCacheRead();
+  // ✅ M1 — drapeau frais : posé par la création (même session de page) OU
+  // retrouvé dans sessionStorage (après rechargement) → lecture sans cache.
+  try { if (!__dashFreshNeeded && sessionStorage.getItem('arvexa_dash_fresh_at')) __dashFreshNeeded = true; } catch (e0) {}
+  // ✅ M1 — juste après une création instantanée : PAS de peinture du cache
+  // local (il ne contient pas encore la nouvelle section) → la lecture serveur
+  // est faite SANS cache (noCache:true) puis peinte. Navigations ordinaires :
+  // peinture instantanée et cache conservés comme avant.
+  const cached = __dashFreshNeeded ? null : (state.cache.dashboard || dashCacheRead());
   if (cached) {
     // ✅ peinture INSTANTANÉE : zéro spinner quand on a déjà le contenu
     try { paintDashboard(cached); } catch (e) { showLoadingState(el, 'Chargement...'); }
@@ -5003,7 +5010,11 @@ async function renderNotebooksView() {
   }
   let data;
   try {
-    data = await callApi('getDashboard');
+    data = await callApi('getDashboard', __dashFreshNeeded ? { noCache: true } : {});
+    if (__dashFreshNeeded) {
+      __dashFreshNeeded = false;
+      try { sessionStorage.removeItem('arvexa_dash_fresh_at'); } catch (e0) {}
+    }
   } catch (err) {
     try { if (window.ARVSkel) ARVSkel.settled('dashboard'); } catch (e) {}
     if (cached) {
@@ -7787,6 +7798,11 @@ function acQueueRowHtml(it) {
 
 let __isAddCourseModalOpen = false;
 let __acOpenCtx = null; // contexte de la modale en cours : null (cours) | {subject, chapterId} (section)
+/* ✅ M1 — drapeau « données fraîches requises » : posé après une création
+   instantanée réussie, consommé par la PROCHAINE lecture du cahier
+   (getDashboard noCache:true) — explicite et fiable même si l'écriture et la
+   lecture passent par deux instances Vercel différentes. */
+let __dashFreshNeeded = false;
 
 // ✅ v8.83 — BROUILLON AUTOMATIQUE (demande du propriétaire : « le champ de
 // saisie va enregistrer tout ce que l'utilisateur a écrit — même s'il quitte
@@ -8798,14 +8814,22 @@ function openAddCourseModal(context) {
 
     try {
       let result;
-      /* ✅ v8.82 — UNE retente AUTOMATIQUE sur panne IA passagère (503 :
-         « IA indisponible » alors qu'elle revient quelques secondes plus
-         tard). Sécurisé : ces erreurs arrivent AVANT toute écriture —
-         aucun risque de section en double, aucun crédit consommé. */
-      const submitOnce = () => callApi('quickAddSection', Object.assign({
+      /* ✅ v8.82 — UNE retente AUTOMATIQUE sur panne passagère (503/502).
+         ⚠️ M1 — depuis le résumé INSTANTANÉ (v10.21), la 1ʳᵉ tentative peut
+         avoir DÉJÀ écrit la section quand la réponse se perd (502 gateway,
+         timeout, coupure après commit). La retente réutilise donc le MÊME
+         opId (identifiant d'opération stable) : le serveur rejoue l'opération
+         idempotente et renvoie la section DÉJÀ créée — jamais de doublon,
+         jamais de second incrément de compteur. */
+      const opId = (window.crypto && typeof crypto.randomUUID === 'function')
+        ? crypto.randomUUID()
+        : 'op-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
+      const acSubmitParams = Object.assign({
         rawInput,
-        source: acSourceKind
-      }, isSectionCtx ? { subject: submitCtx.subject, chapterId: submitCtx.chapterId } : {}), 1, false, { keepalive: true });
+        source: acSourceKind,
+        opId
+      }, isSectionCtx ? { subject: submitCtx.subject, chapterId: submitCtx.chapterId } : {});
+      const submitOnce = () => callApi('quickAddSection', acSubmitParams, 1, false, { keepalive: true });
       result = await submitOnce().catch(async (firstErr) => {
         const st = firstErr && firstErr.status;
         const retryable = st === 503 || st === 502 || (!st && firstErr && firstErr.code !== 'NETWORK_ERROR'
@@ -8841,6 +8865,13 @@ function openAddCourseModal(context) {
       try { if (window.ARVEXAWakeLock) window.ARVEXAWakeLock.release('analyse'); } catch (e) {}
       if (qid || acJob.qid) acQueueRemove(qid || acJob.qid); // généré → l'entrée sort de la file
       acDraftClear(); // ✅ v8.83 — le cours est créé : brouillon terminé, on efface
+      /* ✅ M1 — la nouvelle section doit être VISIBLE IMMÉDIATEMENT : on pose
+         le drapeau « données fraîches » (cette page + l'accueil via
+         sessionStorage). La prochaine lecture du cahier et le prochain
+         paintDashboard appellent getDashboard avec noCache:true — le cache
+         mémoire 120 s du serveur ne peut plus masquer la création. */
+      try { sessionStorage.setItem('arvexa_dash_fresh_at', String(Date.now())); } catch (e0) {}
+      __dashFreshNeeded = true;
       try { if (window.ARVEXA_STREAK && ARVEXA_STREAK.mark) ARVEXA_STREAK.mark(); } catch (e) {} /* ✅ v8.91 — un vrai travail = la série flambe */
       try { refreshStatStreakLive(); } catch (e) {} /* ✅ v8.91 — la flamme du tableau de bord s'allume à l'instant */
       acLockSet(false); // ✅ v8.89 — tout se débloque automatiquement

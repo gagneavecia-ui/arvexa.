@@ -4950,7 +4950,16 @@ API : window.ArvexaProgress.{notifyChange, chapterTotal, subjectTotals, getStats
        chaque écriture (temps d'étude, série, FCM…). Les compteurs du
        parcours restent frais grâce au cache serveur de 2 min + le re-rendu
        sur l'événement progress-updated. */
-    if (Date.now() - badgeFetchAt < 300000) return;
+    /* ✅ M1 — après une création instantanée, le cahier pose le drapeau
+       sessionStorage 'arvexa_dash_fresh_at'. Ici, on IGNORE alors la limite
+       de 5 min et on passe noCache:true au serveur : l'accueil affiche la
+       nouvelle section et ses compteurs immédiatement, quelle que soit
+       l'instance Vercel qui répond (une purge de Map locale n'invalide pas
+       les caches mémoire des autres instances). */
+    const dashFresh = (() => {
+      try { return Boolean(sessionStorage.getItem('arvexa_dash_fresh_at')); } catch (e) { return false; }
+    })();
+    if (!dashFresh && Date.now() - badgeFetchAt < 300000) return;
     badgeFetchInFlight = true;
     badgeFetchAt = Date.now();
     try {
@@ -4959,10 +4968,11 @@ API : window.ArvexaProgress.{notifyChange, chapterTotal, subjectTotals, getStats
       const res = await fetch('/api/progress', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token },
-        body: JSON.stringify({ action: 'getDashboard' })
+        body: JSON.stringify({ action: 'getDashboard', ...(dashFresh ? { noCache: true } : {}) })
       });
       const data = await res.json();
       if (data && data.success && data.summary) {
+        if (dashFresh) { try { sessionStorage.removeItem('arvexa_dash_fresh_at'); } catch (e) {} }
         data._uid = u.uid;
         window.__arvexaFbDash = data;
         try { window.__ARVEXA_CURRENT_UID = u.uid; } catch (e) {}

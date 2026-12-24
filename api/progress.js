@@ -476,6 +476,10 @@ function deepClean(obj, depth = 0) {
 // FIREBASE ADMIN
 // ════════════════════════════════════════════════════════════════
 function getAdminServices() {
+  // ✅ M1 — couche de test : un harnais (tests uniquement) peut poser des
+  // services factices via globalThis.__ARVEXA_ADMIN_TEST_SERVICES ; en
+  // production cette variable n'existe jamais → comportement inchangé.
+  if (globalThis.__ARVEXA_ADMIN_TEST_SERVICES) return globalThis.__ARVEXA_ADMIN_TEST_SERVICES;
   if (adminServices) return adminServices;
 
   const credentials = process.env.FIREBASE_ADMIN_CREDENTIALS;
@@ -4358,6 +4362,11 @@ function firstMeaningfulLine(text, maxLen) {
   return out || 'Nouvelle section';
 }
 
+// ✅ M1 — identifiant d'opération idempotent : le client renvoie le MÊME
+// opId lors d'une reprise automatique (503/502, réponse perdue après écriture).
+// La création ne peut alors produire qu'UNE seule section et UN seul incrément.
+const QUICKADD_OP_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
+
 async function quickAddSection(uid, body) {
   const rawInput = body.rawInput;
   const trimmed = validateSectionContent(rawInput);
@@ -4375,13 +4384,42 @@ async function quickAddSection(uid, body) {
     classifiedLocally = true;
   }
 
-  // 2) Chapitre : imposé (contexte) → vérifier ; sinon 1re ligne significative,
+  // 2) ✅ M1 — IDEMPOTENCE : si l'opération a déjà abouti (reprise après
+  //    réponse perdue), le journal creationOps/{opId} porte le résultat initial
+  //    → on le renvoie tel quel, SANS réécrire section ni compteur.
+  const opId = QUICKADD_OP_ID_RE.test(String(body.opId || '')) ? String(body.opId) : '';
+  const usersRef = db.collection('users').doc(uid);
+  const opRef = opId ? usersRef.collection('creationOps').doc(opId) : null;
+  if (opRef) {
+    try {
+      const opSnap = await opRef.get();
+      if (opSnap.exists && opSnap.data()?.sectionId) {
+        const op = opSnap.data();
+        return {
+          success: true,
+          instant: true,
+          draft: true,
+          creditsCharged: 0,
+          replayed: true,
+          subject: op.subject,
+          subjectLabel: op.subjectLabel,
+          chapterId: op.chapterId,
+          chapterTitle: op.chapterTitle,
+          sectionId: op.sectionId,
+          createdChapter: op.createdChapter === true,
+          classifiedLocally: op.classifiedLocally === true,
+          section: { title: op.sectionTitle, rawInput: op.rawInput }
+        };
+      }
+    } catch (e) { /* Firestore tremble → on procède à la création normale */ }
+  }
+
+  // 3) Chapitre : imposé (contexte) → vérifier ; sinon 1re ligne significative,
   //    rattachée au chapitre existant équivalent (clé normalisée) sinon créé.
-  const chaptersCol = db.collection('users').doc(uid)
+  const chaptersCol = usersRef
     .collection('notebooks').doc(subject).collection('chapters');
   let chapterId = String(body.chapterId || '').trim();
   let chapterTitle = '';
-  let createdChapter = false;
   if (chapterId) {
     const snap = await chaptersCol.doc(chapterId).get();
     if (!snap.exists) throw { status: 404, message: 'Chapitre introuvable.' };
@@ -4396,37 +4434,96 @@ async function quickAddSection(uid, body) {
         for (const c of all.docs) {
           if (normalizeTitleKey(c.data()?.title) === nKey) { matched = c; break; }
         }
-      } catch (e) { /* Firestore tremble → on créera le chapitre */ }
+      } catch (e) { /* Firestore tremble → le chapitre sera créé dans la transaction */ }
     }
     if (matched) {
       chapterId = matched.id;
       chapterTitle = String(matched.data()?.title || '');
     } else {
-      const ref = chaptersCol.doc();
-      chapterId = ref.id;
+      // ✅ M1 — l'ID est réservé ICI mais le chapitre n'est CRÉÉ QUE DANS la
+      // transaction (étape 5) : si l'écriture de la section échoue, aucun
+      // chapitre vide n'est jamais laissé derrière lui.
+      chapterId = chaptersCol.doc().id;
       chapterTitle = first;
-      createdChapter = true;
-      await ref.set({ title: first, createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp() });
     }
   }
 
-  // 3) SECTION BROUILLON : le contenu de l'élève est visible IMMÉDIATEMENT.
+  // 4) SECTION BROUILLON : le contenu de l'élève est visible IMMÉDIATEMENT.
   //    Zéro appel IA ici — la création ne consomme RIEN.
   const title = firstMeaningfulLine(trimmed, 80);
   const info = SUBJECT_INFO[subject];
-  const secRef = chaptersCol.doc(chapterId).collection('sections').doc();
-  await secRef.set({
-    title,
-    rawInput: trimmed,
-    profile: info.profile,
-    subjectLabel: info.label,
-    source: src,
-    analysisStatus: 'draft', // « Terminer le résumé » lance l'IA complète
-    ocrBilled,
-    createdAt: FieldValue.serverTimestamp(),
-    updatedAt: FieldValue.serverTimestamp()
+  const chapterRef = chaptersCol.doc(chapterId);
+  const sectionsCol = chapterRef.collection('sections');
+  // ✅ M1 — avec opId, l'ID de section est DÉTERMINISTE ('op_' + opId) :
+  // deux exécutions concurrentes de la même opération visent le même document
+  // → aucun doublon possible, même si les deux franchissent la garde de lecture.
+  const sectionRef = opId ? sectionsCol.doc('op_' + opId) : sectionsCol.doc();
+  const sectionId = sectionRef.id;
+
+  // 5) ✅ M1 — ÉCRITURE ATOMIQUE (transaction) : section + compteur du chapitre
+  //    + journal d'opération réussissent ensemble ou échouent ensemble.
+  //    Lectures AVANT écritures ; Firestore rejoue la transaction en cas de
+  //    concurrence (deux onglets / deux requêtes sur le même chapitre).
+  let createdChapter = false;
+  await db.runTransaction(async (tx) => {
+    // — lectures d'abord —
+    const chSnap = await tx.get(chapterRef);
+    if (opRef) {
+      const opSnap = await tx.get(opRef);
+      if (opSnap.exists && opSnap.data()?.sectionId) return; // déjà fait (concurrence)
+    }
+    // — écritures ensuite —
+    if (!chSnap.exists) {
+      // Cas A — nouveau chapitre : il naît AVEC sa première section.
+      createdChapter = true;
+      tx.set(chapterRef, {
+        title: chapterTitle,
+        sectionsCount: 1,
+        createdAt: FieldValue.serverTimestamp(),
+        updatedAt: FieldValue.serverTimestamp()
+      });
+    } else {
+      // Cas B — chapitre existant : compteur incrémenté exactement une fois.
+      chapterTitle = String(chSnap.data()?.title || chapterTitle);
+      tx.set(chapterRef, {
+        sectionsCount: FieldValue.increment(1),
+        updatedAt: FieldValue.serverTimestamp()
+      }, { merge: true });
+    }
+    tx.set(sectionRef, {
+      title,
+      rawInput: trimmed,
+      profile: info.profile,
+      subjectLabel: info.label,
+      source: src,
+      analysisStatus: 'draft', // « Terminer le résumé » lance l'IA complète
+      ocrBilled,
+      createdAt: FieldValue.serverTimestamp(),
+      updatedAt: FieldValue.serverTimestamp()
+    });
+    if (opRef) {
+      tx.set(opRef, {
+        sectionId,
+        sectionTitle: title,
+        rawInput: trimmed,
+        subject,
+        subjectLabel: info.label,
+        chapterId,
+        chapterTitle,
+        createdChapter,
+        classifiedLocally,
+        createdAt: Date.now()
+      });
+    }
   });
+
   try { await markDailyActivity(uid, { sectionsCreated: 1 }); } catch (e) { /* best-effort */ }
+
+  // ✅ M1 — l'instance qui vient d'écrire invalide SON cache dashboard ; pour
+  // les autres instances, la cohérence passe par l'actualisation explicite du
+  // client (getDashboard noCache:true) — une purge de Map locale ne peut pas
+  // invalider le cache mémoire d'une autre instance Vercel.
+  try { DASHBOARD_CACHE.delete(uid); } catch (e) {}
 
   return {
     success: true,
@@ -4437,7 +4534,7 @@ async function quickAddSection(uid, body) {
     subjectLabel: info.label,
     chapterId,
     chapterTitle,
-    sectionId: secRef.id,
+    sectionId,
     createdChapter,
     classifiedLocally,
     section: { title, rawInput: trimmed }
@@ -4560,11 +4657,19 @@ async function deleteSection(uid, body) {
   const snap = await sectionRef.get();
   if (!snap.exists) throw { status: 404, message: 'Section introuvable.' };
 
-  await sectionRef.delete();
-  await chapterRef.set({
-    sectionsCount: FieldValue.increment(-1),
-    updatedAt: FieldValue.serverTimestamp()
-  }, { merge: true });
+  // ✅ M1 — suppression + décrément ATOMIQUES et EXACTS : la transaction
+  // relit le compteur en cas de concurrence (deux suppressions simultanées
+  // → conflit → re-lecture) et ne descend jamais sous zéro (compteur hérité
+  // d'une ancienne écriture fautive). Lectures AVANT écritures.
+  await db.runTransaction(async (tx) => {
+    const chSnap = await tx.get(chapterRef);
+    const current = Number(chSnap.data()?.sectionsCount || 0);
+    tx.delete(sectionRef);
+    tx.set(chapterRef, {
+      sectionsCount: Math.max(0, current - 1),
+      updatedAt: FieldValue.serverTimestamp()
+    }, { merge: true });
+  });
 
   return { success: true };
 }
@@ -5351,7 +5456,11 @@ module.exports = async function handler(request, response) {
 
   try {
     switch (action) {
-      case 'getDashboard':     return response.status(200).json(await getDashboard(uid));
+      // ✅ M1 — le corps de la requête est transmis comme opts : le client
+      // peut demander { noCache: true } pour une actualisation EXPLICITE
+      // (juste après une création) fiable quelle que soit l'instance Vercel
+      // qui sert la requête — les navigations ordinaires gardent le cache.
+      case 'getDashboard':     return response.status(200).json(await getDashboard(uid, body));
       case 'getSmartCard':     return response.status(200).json(await getSmartCard(uid));
       case 'listChapters':     return response.status(200).json(await listChapters(uid, body));
       case 'listFlashCourses': return response.status(200).json(await listFlashCourses(uid)); /* ✅ v8.83 — Flash Cards ← Résumé */
@@ -5395,3 +5504,13 @@ module.exports = async function handler(request, response) {
 // l'assignation ci-dessus, jamais lue au build -> le budget IA 48 s
 // serait tue par le timeout par defaut des functions Vercel)
 module.exports.config = { maxDuration: 60 }; // ✅ v8.48a — plafond RÉEL du plan Vercel HOBBY (60 s) : l'ancien 90 était tronqué à 60 par la plateforme, la fonction mourait en plein IA (fetch client sans réponse → « génération qui ne termine jamais »)
+
+// ✅ M1 — exports RÉSERVÉS AUX TESTS (aucun usage production) : permettent à
+// tests/instant-sections-counter.test.js d'exécuter les fonctions réelles sur
+// un Firestore factice transactionnel via __ARVEXA_ADMIN_TEST_SERVICES.
+module.exports.__m1Testables = {
+  quickAddSection,
+  deleteSection,
+  getDashboard,
+  invalidateDashboardCache: (uid) => { try { DASHBOARD_CACHE.delete(uid); } catch (e) {} }
+};

@@ -270,9 +270,14 @@ async function addCredits(db, uid, { credits, validityDays, page } = {}) {
 //     supérieur → AMOUNT_EXCEEDS_DEBIT, REFUS sans modification de solde ;
 //     aucun remboursement partiel sans comptabilité dédiée du
 //     déjà-restitué ; les poches restaurées viennent toujours du journal
-//   · garde anti-double (refund:<reqId>) + journal du remboursement écrits
-//     dans la MÊME transaction que la restitution : aucun solde ne change si
-//     une vérification échoue.
+//   · garde anti-double (refund:<reqId>) VALIDÉE PAR SON CONTENU (mission
+//     validation) : un document existant n'est une preuve que si type =
+//     « refund », proof = « consume:<consumeRefId> », amount = coût du débit
+//     original et fromPage/fromGlobal = scission exacte du journal — toute
+//     incohérence → REFUS explicite (REFUND_PROOF_TYPE / _MISMATCH / _AMOUNT
+//     / _POCKETS), aucun solde modifié ; toutes les lectures (garde + preuve
+//     + profil) précèdent toute écriture ; le journal du remboursement est
+//     écrit dans la MÊME transaction que la restitution.
 // Retour : { refunded, alreadyRefunded?, refused?, code?, update }.
 async function refundCredits(db, uid, amount, page, opts = {}) {
   const reqId = (opts && opts.reqId) ? String(opts.reqId).slice(0, 200) : null;
@@ -288,7 +293,9 @@ async function refundCredits(db, uid, amount, page, opts = {}) {
   return db.runTransaction(async (transaction) => {
     /* ✅ anti double-remboursement : garde journalisée, lue dans la transaction */
     const refEntry = await transaction.get(userRef.collection('credit_ledger').doc('refund:' + reqId));
-    if (refEntry.exists) return { refunded: 0, alreadyRefunded: true, update: null };
+    /* ✅ mission validation — la seule PRÉSENCE du document ne suffit pas :
+       son contenu est validé plus bas contre le journal du débit original,
+       lu immédiatement après (lectures AVANT écritures, jamais l'inverse). */
     /* ✅ PREUVE DE DÉBIT : le journal du débit d'origine doit exister */
     const consumeRefId = (opts && opts.consumeRefId) ? String(opts.consumeRefId).slice(0, 200) : reqId;
     const consumeSnap = await transaction.get(userRef.collection('credit_ledger').doc('consume:' + consumeRefId));
@@ -302,6 +309,26 @@ async function refundCredits(db, uid, amount, page, opts = {}) {
     /* ✅ cohérence interne du journal : la scission doit résumer le débit */
     if (origFromPage + origFromGlobal !== origCost) {
       return { refunded: 0, refused: true, code: 'INCONSISTENT_PROOF', update: null };
+    }
+    /* ✅ mission VALIDATION — un document « refund:<reqId> » existant n'est
+       JAMAIS une preuve suffisante par sa seule présence : son contenu est
+       validé contre le journal du débit original :
+       · « type » exactement « refund » ;
+       · « proof » exactement « consume:<consumeRefId> » attendu ;
+       · « amount » exactement égal au coût du débit original ;
+       · « fromPage »/« fromGlobal » exactement égaux à la scission du journal.
+       Toute incohérence → REFUS explicite, AUCUNE modification de solde,
+       AUCUN crédit créé. Document cohérent → déjà remboursé (idempotence). */
+    if (refEntry.exists) {
+      const rd = refEntry.data() || {};
+      const rdAmount = Math.max(0, Math.floor(Number(rd.amount) || 0));
+      const rdFromPage = Math.max(0, Math.floor(Number(rd.fromPage) || 0));
+      const rdFromGlobal = Math.max(0, Math.floor(Number(rd.fromGlobal) || 0));
+      if (rd.type !== 'refund') return { refunded: 0, refused: true, code: 'REFUND_PROOF_TYPE', update: null };
+      if (String(rd.proof || '') !== 'consume:' + consumeRefId) return { refunded: 0, refused: true, code: 'REFUND_PROOF_MISMATCH', update: null };
+      if (rdAmount !== origCost) return { refunded: 0, refused: true, code: 'REFUND_PROOF_AMOUNT', update: null };
+      if (rdFromPage !== origFromPage || rdFromGlobal !== origFromGlobal) return { refunded: 0, refused: true, code: 'REFUND_PROOF_POCKETS', update: null };
+      return { refunded: 0, alreadyRefunded: true, update: null };
     }
     /* ✅ jamais dans une mauvaise poche : la poche demandée doit être celle
        du débit prouvé (page dédiée vs réserve globale) */

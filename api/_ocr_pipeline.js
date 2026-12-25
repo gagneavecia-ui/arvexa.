@@ -310,13 +310,18 @@ async function finishOcrPipeline(db, uid, pipelineId, outcome) {
      failed       → erreur récupérable (reprise autorisée)
    Règles (mission finale) :
    · éligibilité vérifiée en transaction : uid propriétaire, statut
-     « completed », jamais « compensated » ;
+     « completed », jamais « compensated » sans preuve validée ;
    · verrou « compensating » posé ATOMIQUEMENT AVANT tout remboursement ;
    · remboursement EXCLUSIVEMENT sur le journal du débit original
      (consume:ocr:<id>) via la clé d'idempotence stable « ocr-comp:<id> » ;
-   · « compensated » n'est jamais une PREUVE : la preuve est le journal
-     « refund:ocr-comp:<id> » — un pipeline marqué par l'ancienne version
-     sans remboursement effectif est réparé par la reprise ;
+   · l'état « compensated » n'est jamais une PREUVE en soi (mission
+     validation) : le raccourci alreadyCompensated exige le journal
+     « refund:ocr-comp:<id> » cohérent avec le débit original (type, proof,
+     amount, fromPage/fromGlobal) ; journal ABSENT + débit valide → reprise
+     sécurisée du remboursement ; journal PRÉSENT incohérent →
+     COMPENSATION_PROOF_INVALID + anomalie (aucun succès annoncé sans
+     preuve valide) ; un pipeline marqué par l'ancienne version sans
+     remboursement effectif est réparé par la reprise ;
    · panne après verrou → reprise sûre (l'état « compensating »/« failed »
      repart) ; le journal refund existant est reconnu → JAMAIS de double
      restitution ;
@@ -337,18 +342,55 @@ async function compensateOcrPipeline(db, uid, pipelineId) {
       const d = pSnap.data() || {};
       if (d.uid !== uidStr) return { ok: false, code: 'PIPELINE_OWNERSHIP' };
       const comp = d.compensation || {};
-      if (comp.state === 'compensated') return { ok: true, action: 'none', alreadyCompensated: true };
+      /* ✅ mission validation — toutes les lectures AVANT toute écriture :
+         preuve de débit ET journal financier « refund:ocr-comp:<id> » lus
+         dans la MÊME transaction. */
+      const consumeSnap = await tx.get(consumeLedgerRef(db, uidStr, pipelineId));
+      const cd = consumeSnap.exists ? (consumeSnap.data() || {}) : null;
+      const debitValid = Boolean(cd && cd.type === 'consume' && Math.floor(Number(cd.cost) || 0) > 0);
+      const refundSnap = await tx.get(db.collection('users').doc(uidStr).collection('credit_ledger').doc('refund:' + refundReqId));
+      const rd = refundSnap.exists ? (refundSnap.data() || {}) : null;
+      if (comp.state === 'compensated') {
+        /* ⚠️ mission validation — l'état « compensated » seul n'est JAMAIS
+           une preuve : le journal « refund:ocr-comp:<id> » doit exister et
+           être cohérent avec le débit original. */
+        if (!rd) {
+          /* journal refund ABSENT : si le débit original est valide →
+             reprise sécurisée du remboursement (flux normal ci-dessous) ;
+             sinon → refus + anomalie, aucune fausse confirmation. */
+          if (!debitValid) {
+            tx.set(ref, { compensation: { state: 'failed', reason: 'compensated_state_without_any_proof', reqId: refundReqId, proof: consumeReqId, attempts: (Number(comp.attempts) || 0) + 1, updatedAt: new Date() } }, { merge: true });
+            return { ok: false, code: 'NO_PROOF_OF_DEBIT', anomaly: true, anomalyReason: 'compensated_state_without_any_proof' };
+          }
+          /* débit original valide → on continue : verrou + remboursement */
+        } else {
+          /* journal refund PRÉSENT : cohérence stricte exigée avec le débit
+             original (type, proof, amount, fromPage/fromGlobal) */
+          const origCost0 = Math.floor(Number(cd && cd.cost) || 0);
+          const fp0 = Math.max(0, Math.floor(Number(cd && cd.fromPage) || 0));
+          const fg0 = Math.max(0, Math.floor(Number(cd && cd.fromGlobal) || 0));
+          const coherent = rd.type === 'refund'
+            && String(rd.proof || '') === 'consume:' + consumeReqId
+            && origCost0 > 0 && Math.max(0, Math.floor(Number(rd.amount) || 0)) === origCost0
+            && Math.max(0, Math.floor(Number(rd.fromPage) || 0)) === fp0
+            && Math.max(0, Math.floor(Number(rd.fromGlobal) || 0)) === fg0;
+          if (!coherent) {
+            /* incohérence → erreur EXPLICITE + anomalie ; JAMAIS de succès
+               annoncé sans preuve valide */
+            return { ok: false, code: 'COMPENSATION_PROOF_INVALID', reason: 'refund_journal_inconsistent', anomaly: true, anomalyReason: 'compensation_proof_invalid' };
+          }
+          return { ok: true, action: 'none', alreadyCompensated: true };
+        }
+      }
       /* ⚠️ le simple champ « compensated: true » (ancienne version) n'est PAS
          traité comme une preuve de remboursement : le flux passe par le
          verrou puis par le journal — un pipeline marqué mais non remboursé
          sera réparé par cette reprise. */
       if (d.status !== 'completed') return { ok: false, code: 'PIPELINE_NOT_COMPLETED' };
       /* preuve de débit exigée dans la MÊME transaction */
-      const consumeSnap = await tx.get(consumeLedgerRef(db, uidStr, pipelineId));
-      const cd = consumeSnap.exists ? (consumeSnap.data() || {}) : null;
-      if (!cd || cd.type !== 'consume' || !(Math.floor(Number(cd.cost) || 0) > 0)) {
+      if (!debitValid) {
         tx.set(ref, { compensation: { state: 'failed', reason: 'no_proof_of_debit', reqId: refundReqId, proof: consumeReqId, attempts: (Number(comp.attempts) || 0) + 1, updatedAt: new Date() } }, { merge: true });
-        return { ok: false, code: 'NO_PROOF_OF_DEBIT', anomaly: true };
+        return { ok: false, code: 'NO_PROOF_OF_DEBIT', anomaly: true, anomalyReason: 'compensation_without_proof' };
       }
       /* verrou atomique : « compensating » (nouvelle tentative OU reprise) */
       tx.set(ref, {
@@ -365,7 +407,7 @@ async function compensateOcrPipeline(db, uid, pipelineId) {
         ok: true, action: 'refund',
         cost: Math.floor(Number(cd.cost) || 0),
         page: String(cd.page || 'resume'),
-        resuming: comp.state === 'compensating' || comp.state === 'failed'
+        resuming: comp.state === 'compensating' || comp.state === 'failed' || (comp.state === 'compensated' && !rd)
       };
     });
   } catch (txErr) {
@@ -374,7 +416,7 @@ async function compensateOcrPipeline(db, uid, pipelineId) {
     return { ok: false, code: 'COMPENSATION_LOCK_ERROR', error: txErr.message };
   }
   if (!dec.ok) {
-    if (dec.anomaly) await logOcrAnomaly(db, uidStr, pipelineId, 'compensation_without_proof');
+    if (dec.anomaly) await logOcrAnomaly(db, uidStr, pipelineId, dec.anomalyReason || 'compensation_without_proof');
     return dec;
   }
   if (dec.action === 'none') return { ok: true, compensated: false, alreadyCompensated: true };

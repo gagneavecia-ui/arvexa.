@@ -246,6 +246,122 @@ function wrapDbWithTxFailure(realDb, failRef) {
   b1 = await balances(uidK9);
   check('K9 : après rétablissement Firestore → compensation réussie normalement', k9b.ok && k9b.compensated && b1.resume - b0.resume === 1, { k: k9b, b: b1 });
 
+  /* ══════════ C. VALIDATION STRICTE DES PREUVES DE REMBOURSEMENT ══════════ */
+  console.log('C. Validation stricte des preuves — un document existant n\'est jamais une preuve suffisante');
+  /* Scénarios V2/V6/V6b : l'état « compensated » hérité/altéré et le journal
+     refund altéré SONT le scénario testé (détection d'incohérence) — ils sont
+     construits explicitement car ils ne peuvent pas naître du code corrigé. */
+
+  /* V1 — journal refund VALIDE : déjà remboursé, aucun deuxième crédit */
+  const uidV1 = await freshUid('v1');
+  await credits.consumeCredits(db, uidV1, 3, 'resume', { reqId: 'val-v1', reason: 'test' });
+  const rv1a = await credits.refundCredits(db, uidV1, 3, 'resume', { reqId: 'val-v1' });
+  const bv1a = await balances(uidV1); /* après le 1er remboursement */
+  const rv1b = await credits.refundCredits(db, uidV1, 3, 'resume', { reqId: 'val-v1' });
+  const bv1b = await balances(uidV1);
+  check('V1 : journal refund VALIDE → alreadyRefunded après validation du contenu, AUCUN deuxième crédit', rv1a.refunded === 3 && rv1b.alreadyRefunded === true && rv1b.refused !== true && bv1b.resume === bv1a.resume && bv1b.global === bv1a.global, { rv1b: rv1b, avant: bv1a, apres: bv1b });
+
+  /* V2 — journal refund ABSENT + état « compensated » + débit valide → reprise possible */
+  const uidV2 = await freshUid('v2');
+  const PV2 = NEWPID();
+  await ocr.reserveWithDebit(db, uidV2, PV2, { cost: 1, page: 'resume', partsExpected: 1 });
+  await ocr.finishOcrPipeline(db, uidV2, PV2, 'done');
+  await db.collection('ocr_pipelines').doc(PV2).set({ compensated: true, compensation: { state: 'compensated', reqId: 'ocr-comp:' + PV2, proof: 'ocr:' + PV2 } }, { merge: true }); /* état marqué SANS remboursement (scénario hérité) */
+  const bv2a = await balances(uidV2);
+  const rv2 = await ocr.compensateOcrPipeline(db, uidV2, PV2);
+  const bv2b = await balances(uidV2);
+  const pV2 = await pipeDoc(PV2);
+  const jrV2 = await ledger(uidV2, 'refund:ocr-comp:' + PV2);
+  check('V2 : état compensated + journal refund ABSENT + débit valide → REPRISE sécurisée (remboursement effectué une fois, jamais de alreadyCompensated sans preuve)', rv2.ok && rv2.compensated && rv2.alreadyCompensated !== true && bv2b.resume - bv2a.resume === 1 && pV2.compensation.state === 'compensated' && Boolean(jrV2) && jrV2.amount === 1, { rv2: rv2, avant: bv2a, apres: bv2b, j: Boolean(jrV2) });
+
+  /* V3 — journal refund avec mauvais « proof » → refus */
+  const uidV3 = await freshUid('v3');
+  await credits.consumeCredits(db, uidV3, 3, 'resume', { reqId: 'val-v3', reason: 'test' });
+  await credits.refundCredits(db, uidV3, 3, 'resume', { reqId: 'val-v3' });
+  await db.collection('users').doc(uidV3).collection('credit_ledger').doc('refund:val-v3').update({ proof: 'consume:autre-ref' });
+  const bv3a = await balances(uidV3);
+  const rv3 = await credits.refundCredits(db, uidV3, 3, 'resume', { reqId: 'val-v3' });
+  const bv3b = await balances(uidV3);
+  check('V3 : journal refund avec PROOF incohérent → REFUS (REFUND_PROOF_MISMATCH), aucun crédit, soldes inchangés', rv3.refused === true && rv3.code === 'REFUND_PROOF_MISMATCH' && rv3.alreadyRefunded !== true && bv3b.resume === bv3a.resume && bv3b.global === bv3a.global, { rv3: rv3, avant: bv3a, apres: bv3b });
+
+  /* V4 — journal refund avec montant incorrect → refus */
+  const uidV4 = await freshUid('v4');
+  await credits.consumeCredits(db, uidV4, 3, 'resume', { reqId: 'val-v4', reason: 'test' });
+  await credits.refundCredits(db, uidV4, 3, 'resume', { reqId: 'val-v4' });
+  await db.collection('users').doc(uidV4).collection('credit_ledger').doc('refund:val-v4').update({ amount: 2 });
+  const bv4a = await balances(uidV4);
+  const rv4 = await credits.refundCredits(db, uidV4, 3, 'resume', { reqId: 'val-v4' });
+  const bv4b = await balances(uidV4);
+  check('V4 : journal refund avec MONTANT incorrect → REFUS (REFUND_PROOF_AMOUNT), aucun crédit, soldes inchangés', rv4.refused === true && rv4.code === 'REFUND_PROOF_AMOUNT' && rv4.alreadyRefunded !== true && bv4b.resume === bv4a.resume && bv4b.global === bv4a.global, { rv4: rv4, avant: bv4a, apres: bv4b });
+
+  /* V5 — journal refund avec mauvais « type » → refus */
+  const uidV5 = await freshUid('v5');
+  await credits.consumeCredits(db, uidV5, 3, 'resume', { reqId: 'val-v5', reason: 'test' });
+  await credits.refundCredits(db, uidV5, 3, 'resume', { reqId: 'val-v5' });
+  await db.collection('users').doc(uidV5).collection('credit_ledger').doc('refund:val-v5').update({ type: 'refund-bogus' });
+  const bv5a = await balances(uidV5);
+  const rv5 = await credits.refundCredits(db, uidV5, 3, 'resume', { reqId: 'val-v5' });
+  const bv5b = await balances(uidV5);
+  check('V5 : journal refund avec TYPE incorrect → REFUS (REFUND_PROOF_TYPE), aucun crédit, soldes inchangés', rv5.refused === true && rv5.code === 'REFUND_PROOF_TYPE' && rv5.alreadyRefunded !== true && bv5b.resume === bv5a.resume && bv5b.global === bv5a.global, { rv5: rv5, avant: bv5a, apres: bv5b });
+
+  /* V6 — état « compensated » SANS journal refund ET sans débit valide → aucune fausse confirmation */
+  const uidV6 = await freshUid('v6');
+  await db.collection('users').doc(uidV6).set({ premium: true, subscriptionEndDate: { seconds: Math.floor(Date.now() / 1000) + 86400 } }, { merge: true });
+  const PV6 = NEWPID();
+  await ocr.reserveWithDebit(db, uidV6, PV6, { cost: 1, page: 'resume', partsExpected: 1 }); /* premium → aucun journal de débit */
+  await ocr.finishOcrPipeline(db, uidV6, PV6, 'done');
+  await db.collection('ocr_pipelines').doc(PV6).set({ compensated: true, compensation: { state: 'compensated', reqId: 'ocr-comp:' + PV6, proof: 'ocr:' + PV6 } }, { merge: true });
+  const bv6a = await balances(uidV6);
+  const rv6 = await ocr.compensateOcrPipeline(db, uidV6, PV6);
+  const bv6b = await balances(uidV6);
+  const anV6 = await ledger(uidV6, 'ocr-anomaly:' + PV6);
+  check('V6 : état compensated SANS journal refund NI débit valide → NO_PROOF_OF_DEBIT (ok:false), AUCUN crédit créé, AUCUNE fausse confirmation, anomalie journalisée', rv6.ok === false && rv6.code === 'NO_PROOF_OF_DEBIT' && rv6.alreadyCompensated !== true && bv6b.resume === bv6a.resume && bv6b.global === bv6a.global && Boolean(anV6), { rv6: rv6, avant: bv6a, apres: bv6b, a: Boolean(anV6) });
+
+  /* V6b — état « compensated » AVEC journal refund PRÉSENT mais incohérent → erreur explicite + anomalie */
+  const uidV6b = await freshUid('v6b');
+  const PV6B = NEWPID();
+  await ocr.reserveWithDebit(db, uidV6b, PV6B, { cost: 1, page: 'resume', partsExpected: 1 });
+  await ocr.finishOcrPipeline(db, uidV6b, PV6B, 'done');
+  await db.collection('ocr_pipelines').doc(PV6B).set({ compensated: true, compensation: { state: 'compensated', reqId: 'ocr-comp:' + PV6B, proof: 'ocr:' + PV6B } }, { merge: true });
+  await db.collection('users').doc(uidV6b).collection('credit_ledger').doc('refund:ocr-comp:' + PV6B).set({ type: 'refund', page: 'resume', amount: 5, proof: 'consume:ocr:' + PV6B, fromPage: 1, fromGlobal: 0, reason: 'test', at: new Date() }); /* amount incohérent avec le débit (cost 1) */
+  const bv6ba = await balances(uidV6b);
+  const rv6b = await ocr.compensateOcrPipeline(db, uidV6b, PV6B);
+  const bv6bb = await balances(uidV6b);
+  const anV6b = await ledger(uidV6b, 'ocr-anomaly:' + PV6B);
+  check('V6b : état compensated + journal refund PRÉSENT mais INCOHÉRENT → COMPENSATION_PROOF_INVALID (ok:false), aucun crédit, anomalie journalisée, aucun succès annoncé', rv6b.ok === false && rv6b.code === 'COMPENSATION_PROOF_INVALID' && rv6b.alreadyCompensated !== true && bv6bb.resume === bv6ba.resume && bv6bb.global === bv6ba.global && Boolean(anV6b), { rv6b: rv6b, avant: bv6ba, apres: bv6bb, a: Boolean(anV6b) });
+
+  /* V7 — deux appels concurrents : une seule restitution */
+  const uidV7 = await freshUid('v7');
+  const PV7 = NEWPID();
+  await ocr.reserveWithDebit(db, uidV7, PV7, { cost: 1, page: 'resume', partsExpected: 1 });
+  await ocr.finishOcrPipeline(db, uidV7, PV7, 'done');
+  const bv7a = await balances(uidV7);
+  const [cv7a, cv7b] = await Promise.all([
+    ocr.compensateOcrPipeline(db, uidV7, PV7),
+    ocr.compensateOcrPipeline(db, uidV7, PV7)
+  ]);
+  const bv7b = await balances(uidV7);
+  const jrV7 = await ledger(uidV7, 'refund:ocr-comp:' + PV7);
+  check('V7 : deux compensations CONCURRENTES → UNE SEULE restitution (total +1, journal refund unique et cohérent)', bv7b.resume - bv7a.resume === 1 && cv7a.ok && cv7b.ok && Boolean(jrV7) && jrV7.amount === 1, { avant: bv7a, apres: bv7b, w: [cv7a, cv7b], j: Boolean(jrV7) });
+
+  /* V8 — reprise après interruption RÉELLE : une seule restitution, journal refund validé */
+  const uidV8 = await freshUid('v8');
+  const PV8 = NEWPID();
+  await ocr.reserveWithDebit(db, uidV8, PV8, { cost: 1, page: 'resume', partsExpected: 1 });
+  await ocr.finishOcrPipeline(db, uidV8, PV8, 'done');
+  const bv8a = await balances(uidV8);
+  credits.refundCredits = async (...args) => { const rr = await origRefund(...args); throw new Error('SIMULATED_CRASH_AFTER_REFUND'); }; /* le remboursement RÉEL commite puis le processus meurt */
+  let rv8a = null;
+  try {
+    rv8a = await ocr.compensateOcrPipeline(db, uidV8, PV8);
+  } finally {
+    credits.refundCredits = origRefund; /* le processus « redémarre » */
+  }
+  const bv8m = await balances(uidV8); /* remboursement effectif mais non confirmé */
+  const rv8b = await ocr.compensateOcrPipeline(db, uidV8, PV8); /* reprise : journal refund VALIDÉ → pas de double */
+  const bv8c = await balances(uidV8);
+  check('V8 : reprise après interruption réelle → journal refund reconnu APRÈS validation (recoveredFromJournal), UNE SEULE restitution au total', rv8a && rv8a.ok === false && bv8m.resume - bv8a.resume === 1 && rv8b.ok && rv8b.compensated && rv8b.recoveredFromJournal === true && bv8c.resume === bv8m.resume, { rv8a: rv8a, avant: bv8a, mid: bv8m, rv8b: rv8b, apres: bv8c });
+
   /* ══════════ nettoyage ══════════ */
   for (const u of [uidA, uidB, uidC, uidD, uidK, uidK2, uidK3, uidK4, uidK5, uidK6, uidK7, uidK7b, uidK8, uidK9]) {
     const ref = db.collection('users').doc(u);

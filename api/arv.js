@@ -593,9 +593,11 @@ function getProviders() {
   ].filter(Boolean);
 }
 
-async function callProvider(provider, messages, maxTokens = 1200) {
+async function callProvider(provider, messages, maxTokens = 1200, timeoutMs) {
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 25000);
+  /* ✅ mission 6 (C7) — l'appel consomme le budget de l'échéance globale :
+     capé à 25 s et jamais plus long que le temps réellement restant. */
+  const timeout = setTimeout(() => controller.abort(), Math.max(500, Math.min(25000, Number(timeoutMs) || 25000)));
 
   try {
     const body = {
@@ -642,16 +644,27 @@ async function callProvider(provider, messages, maxTokens = 1200) {
   }
 }
 
-async function generateWithFallback(messages) {
+async function generateWithFallback(messages, deadline) {
   const providers = getProviders();
   if (!providers.length) throw new Error('provider_missing');
 
   const errors = [];
 
   for (const provider of providers) {
+    /* ✅ mission 6 (C7) — ÉCHÉANCE GLOBALE : on ne démarre PAS un nouveau
+       fournisseur si le temps disponible ne permet plus de le terminer
+       proprement — il reste TOUJOURS ≥ reserveMs pour Firestore, les
+       remboursements et la réponse HTTP (la fonction Vercel n'est plus tuée
+       avant le remboursement). La cascade est conservée ; un fournisseur
+       secondaire peut réussir tant que le budget le permet. */
+    if (deadline && !deadline.canStartNext()) {
+      errors.push(`${provider.name}: échéance globale (budget IA restant ${deadline.usable()}ms + réserve ${deadline.reserveMs}ms) — fournisseur non démarré`);
+      continue;
+    }
+    const callBudget = deadline ? deadline.budgetForNext() : undefined;
     try {
-      console.log(`[ARV] Tentative ${provider.name}...`);
-      const reply = await callProvider(provider, messages);
+      console.log(`[ARV] Tentative ${provider.name} (budget ${callBudget ? Math.round(callBudget) + 'ms' : 'défaut'})...`);
+      const reply = await callProvider(provider, messages, 1200, callBudget);
       if (reply && reply.length > 0) {
         console.log(`[ARV] ✅ ${provider.name} a répondu`);
         return { reply, provider: provider.name };
@@ -736,7 +749,40 @@ async function loadRecentMessages(uid, conversationId, limit = MAX_HISTORY_MESSA
 // ────────────────────────────────────────────────────────────────
 // HANDLER
 // ────────────────────────────────────────────────────────────────
+/* ✅ mission 6 (C8) — VALIDATION DE QUALITÉ CÔTÉ SERVEUR : le contrat de
+   génération flash cards (8 à 12 cartes, chaque carte a une question et une
+   réponse) est vérifié ICI, AVANT de déclarer la génération réussie et de
+   renvoyer 200. Le client garde sa validation en second rideau, mais il ne
+   doit plus être le seul : une réponse vide, malformée, trop courte (1 ou 7
+   cartes), avec des cartes sans question ou sans réponse est REFUSÉE — la
+   génération est retentée une fois (rappel de format) puis remboursée
+   (aucun crédit brûlé par un résultat inutilisable). */
+function parseFlashCardsReply(reply) {
+  const text = String(reply || '');
+  if (!text.trim()) return { valid: false, reason: 'reponse_vide' };
+  const chunks = text.split(/(?:\u{1F0CF})?\s*CARTE\s*\d+/u);
+  const cards = [];
+  for (const ch of chunks) {
+    const f = ch.match(/FRONT:\s*([\s\S]*?)(?=\n?\s*BACK:|$)/i);
+    const b = ch.match(/BACK:\s*([\s\S]*?)(?=\n\s*(?:\u{1F0CF})?\s*CARTE\s*\d+|$)/u);
+    if (!f || !b) continue;
+    const front = String(f[1] || '').trim();
+    const back = String(b[1] || '').trim();
+    if (!front || !back) continue; /* sans question ou sans réponse → rejetée */
+    cards.push({ front: front, back: back });
+  }
+  if (!cards.length) return { valid: false, reason: 'format_inutilisable', cards: cards };
+  if (cards.length < 8) return { valid: false, reason: 'trop_peu_de_cartes(' + cards.length + ')', cards: cards };
+  if (cards.length > 12) return { valid: false, reason: 'trop_de_cartes(' + cards.length + ')', cards: cards };
+  return { valid: true, cards: cards, count: cards.length };
+}
+
 module.exports = async function handler(request, response) {
+  /* ✅ mission 6 (C7) — ÉCHÉANCE GLOBALE du parcours IA : budget 50 s pour
+     une fonction maxDuration 60 (8 s réservés à Firestore, aux
+     remboursements et à la réponse). Partagée par TOUS les parcours du
+     handler (objectif, chat, flash cards) — une requête = un budget. */
+  const aiDeadline = require('./_ai_deadline').createAiDeadline({ totalMs: 50000, reserveMs: 8000, perCallMaxMs: 25000, minUsableMs: 4000 });
   // ✅ v8.37 — IA ARVX (images/documents/chat) : le kit appelle
   // /api/arv?kit=1 ; on délègue au handler du kit (limité à 12 fonctions
   // sur le plan Hobby, donc une seule fonction pour les deux IA).
@@ -960,7 +1006,7 @@ module.exports = async function handler(request, response) {
       const result = await generateWithFallback([
         { role: 'system', content: objectifSys },
         { role: 'user', content: 'Niveau de l\u2019\u00e9l\u00e8ve : ' + niveau }
-      ]);
+      ], aiDeadline);
       let objectif = String(result.reply || '').trim();
       // Nettoyage : une seule ligne, sans guillemets ni préfixe « Objectif : »
       objectif = objectif.split('\n')[0]
@@ -1137,12 +1183,36 @@ module.exports = async function handler(request, response) {
         reply = await generateVisionReply(messages, images);
       } catch (visionError) {
         console.warn('ARV vision failed, repli texte :', visionError.message);
-        const textOnly = await generateWithFallback(messages);
+        const textOnly = await generateWithFallback(messages, aiDeadline);
         reply = textOnly.reply;
       }
     } else {
-      const result = await generateWithFallback(messages);
+      const result = await generateWithFallback(messages, aiDeadline);
       reply = result.reply;
+    }
+
+    // ═══ ✅ mission 6 (C8) — VALIDATION FLASH CARDS (serveur) ═══
+    if (isFlashTask) {
+      let parsed = parseFlashCardsReply(reply);
+      if (!parsed.valid) {
+        /* une tentative de correction (rappel du format) avant le refus —
+           le crédit n'est PAS re-débité : un paquet = une facturation */
+        try {
+          const retry = await generateWithFallback(messages.concat([{
+            role: 'system',
+            content: 'Ta réponse précédente était inutilisable (' + parsed.reason + '). '
+              + 'Renvoie EXCLUSIVEMENT 8 à 12 flash cards au format demandé '
+              + '(\u{1F0CF} CARTE n / FRONT: question / BACK: réponse), sans aucun autre texte.'
+          }], aiDeadline));
+          const p2 = parseFlashCardsReply(retry.reply);
+          if (p2.valid) { reply = retry.reply; parsed = p2; }
+        } catch (retryError) {
+          console.warn('ARV flash retry failed:', retryError.message);
+        }
+      }
+      if (!parsed.valid) {
+        throw Object.assign(new Error('flash_invalid:' + parsed.reason), { code: 'FLASH_INVALID' });
+      }
     }
 
     // ═══ Persistance ═══
@@ -1230,6 +1300,17 @@ module.exports = async function handler(request, response) {
       }
     }
 
+    /* ✅ mission 6 (C8) — génération flash inutilisable : les remboursements
+       ci-dessus ont restitué le crédit (journalisé), et la réponse est une
+       ERREUR claire — jamais un « success:true » masquant un échec. */
+    if (error.code === 'FLASH_INVALID') {
+      return response.status(502).json({
+        success: false,
+        error: 'La génération des cartes a échoué — aucun crédit dépensé. Réessaie dans quelques instants.',
+        code: 'FLASH_INVALID'
+      });
+    }
+
     // Fallback local
     return response.status(200).json({
       success: true,
@@ -1250,3 +1331,4 @@ module.exports = async function handler(request, response) {
 // donc jamais exécutée au chargement → maxDuration retombait à 10 s).
 // 60 s : budget nécessaire aux chaînes IA (vision OpenRouter/Gemini/Groq).
 module.exports.config = { maxDuration: 60 };
+module.exports._parseFlashCardsReply = parseFlashCardsReply; /* ✅ mission 6 (C8) — testabilité du parseur (production inchangée) */

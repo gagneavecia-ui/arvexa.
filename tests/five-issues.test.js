@@ -332,8 +332,45 @@ section('C5 — Page Résumé (arv-progress.html) : bouton Menu supprimé, Retou
   ok('arv.html (ARV Assistant) : le reste de la page est intact (conversations non touchées)', arv.includes('id="refreshBtn"') && arv.includes('closeSidebar'));
 }
 
+/* ════════════ mission 6 — C7 échéances IA + C8 validation flashcards ════════════ */
+section('C7 — Échéances globales IA (module pur, temps injecté) + cascade arv.js branchée');
+{
+  const { createAiDeadline } = require('../api/_ai_deadline.js');
+  let t = 0;
+  const d = createAiDeadline({ totalMs: 50000, reserveMs: 8000, perCallMaxMs: 25000, minUsableMs: 4000, clock: () => t });
+  ok('C7 : au démarrage, un fournisseur peut démarrer — budget capé à 25 s', d.canStartNext() && d.budgetForNext() === 25000);
+  t += 20000; /* 1ᵉʳ fournisseur en échec après 20 s */
+  ok('C7 : après un échec (20 s consommées), le suivant démarre avec le temps restant (22 s)', d.canStartNext() && d.budgetForNext() === 22000);
+  t += 18000; /* 2ᵉ fournisseur dépasse SON délai (18 s) */
+  ok('C7 : deux dépassements consécutifs — le budget restant se réduit à la limite (4 s, dernier démarrable)', d.canStartNext() && d.budgetForNext() === 4000);
+  t += 8000; /* 3ᵉ fournisseur échoue aussi (8 s) — échéance globale atteinte */
+  ok('C7 : échéance globale atteinte — AUCUN nouveau fournisseur démarré (réserve protégée, 4 s restantes)', !d.canStartNext() && d.remaining() === 4000);
+  ok('C7 : la réserve (8 s) reste toujours disponible pour Firestore + remboursement + réponse HTTP', d.usable() === Math.max(0, d.remaining() - d.reserveMs) && d.remaining() < d.totalMs);
+  const d2 = createAiDeadline({ totalMs: 50000, reserveMs: 8000, perCallMaxMs: 25000, minUsableMs: 4000, clock: () => 0 });
+  ok('C7 : un fournisseur SECONDaire peut réussir tant que le budget le permet (cascade conservée)', d2.canStartNext() && d2.budgetForNext() === 25000);
+  ok('C7 : arv.js — échéance créée au début du handler, passée à la cascade, budget par appel capé, démarrage refusé si insuffisant', read('api/arv.js').includes('createAiDeadline({ totalMs: 50000, reserveMs: 8000') && read('api/arv.js').includes('generateWithFallback(messages, aiDeadline)') && read('api/arv.js').includes('Math.max(500, Math.min(25000, Number(timeoutMs) || 25000))') && read('api/arv.js').includes('!deadline.canStartNext()'));
+  ok('C7 : exam.js (52 s / maxDuration 90) et progress.js (56 s / 90) gardent leur budget global existant', read('api/exam.js').includes('const TIME_BUDGET_MS = 52000') && read('api/progress.js').includes('GLOBAL_AI_TIME_BUDGET_MS = 56000'));
+}
+
+section('C8 — Validation flashcards CÔTÉ SERVEUR (avant toute déclaration de succès)');
+{
+  const h = require('../api/arv.js');
+  const P = h._parseFlashCardsReply;
+  const mk = (n, withFront = true, withBack = true) => Array.from({ length: n }, (_, i) => '\u{1F0CF} CARTE ' + (i + 1) + '\n' + (withFront ? 'FRONT: question ' + i : 'FRONT: ') + '\n' + (withBack ? 'BACK: réponse ' + i : 'BACK: ') + '\n').join('');
+  ok('C8 : réponse vide refusée', !P('').valid && !P('   ').valid);
+  ok('C8 : JSON invalide (pas du format carte) refusé', !P('{"cards":[]}').valid);
+  ok('C8 : une seule carte refusée (< 8)', !P(mk(1)).valid);
+  ok('C8 : sept cartes refusées (< 8)', !P(mk(7)).valid);
+  ok('C8 : huit cartes valides', P(mk(8)).valid && P(mk(8)).count === 8);
+  ok('C8 : douze cartes valides', P(mk(12)).valid && P(mk(12)).count === 12);
+  ok('C8 : cartes sans question refusées', !P(mk(5, false, true)).valid);
+  ok('C8 : cartes sans réponse refusées', !P(mk(5, true, false)).valid);
+  ok('C8 : réponse valide mais incomplète refusée', !P(mk(5) + 'texte incomplet').valid);
+  ok('C8 : arv.js — validation AVANT persistance/réponse, retry de correction, erreur FLASH_INVALID après remboursement', read('api/arv.js').includes('let parsed = parseFlashCardsReply(reply);') && read('api/arv.js').includes("throw Object.assign(new Error('flash_invalid:' + parsed.reason), { code: 'FLASH_INVALID' });") && read('api/arv.js').includes("code: 'FLASH_INVALID'"));
+}
+
 /* ════════════ bilan ════════════ */
-console.log(`\n${passed} vérification(s) mission passée(s) — toutes les cinq corrections sont couvertes.`);
+console.log(`\n${passed} vérification(s) mission passée(s) — les cinq corrections + la mission 6 sont couvertes.`);
 process.exit(0);
 
 })().catch((e) => { console.error('ERREUR suite mission :', e); process.exit(1); });

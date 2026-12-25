@@ -586,6 +586,13 @@ API : window.ArvexaProgress.{notifyChange, chapterTotal, subjectTotals, getStats
 
     LS.set(K_OWNER, uid);
     LS.set(K_ACTIVE, uid);
+    /* ✅ mission 6 (C1) — l'identité de CETTE page est confirmée par un
+       événement Firebase Auth réel : les caches personnels peuvent servir. */
+    try {
+      if (window.ArvexaUserStore && typeof window.ArvexaUserStore.confirmUid === 'function') {
+        window.ArvexaUserStore.confirmUid(uid);
+      }
+    } catch (eConfirm) {}
     state.uid = uid;
     state.knownRead = Object.create(null);
     LS.get(K_READ, []).forEach(function (k) { state.knownRead[k] = 1; });
@@ -600,6 +607,13 @@ API : window.ArvexaProgress.{notifyChange, chapterTotal, subjectTotals, getStats
     LS.set(K_ACTIVE, null);
     state.uid = null;
     state.knownRead = Object.create(null);
+    /* ✅ mission 6 (C1) — déconnexion Firebase confirmée : identité révoquée
+       (aucun cache personnel accessible dans l'état déconnecté). */
+    try {
+      if (window.ArvexaUserStore && typeof window.ArvexaUserStore.revoke === 'function') {
+        window.ArvexaUserStore.revoke();
+      }
+    } catch (eRevoke) {}
   }
 
   // ── API PUBLIQUE (lecture.html et les pages) ──

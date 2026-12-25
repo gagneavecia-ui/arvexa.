@@ -1179,6 +1179,14 @@ window.ARVX_SND = (function () {
   window.ARVSkel && ARVSkel.gate('courses');
   window.ARVSkel && ARVSkel.gate('balance');
   onAuthStateChanged(auth, (user) => {
+    /* ✅ mission 6 (C1) — confirmation Firebase de CETTE page avant de lire
+       les caches personnels (bibliothèque scoppée) ; révocation si null. */
+    try {
+      if (window.ArvexaUserStore && typeof window.ArvexaUserStore.confirmUid === 'function') {
+        if (user) window.ArvexaUserStore.confirmUid(user.uid);
+        else window.ArvexaUserStore.revoke();
+      }
+    } catch (eConfirm) {}
     sections = readCoursesCache();
     paintFlow();
     renderLibrary();

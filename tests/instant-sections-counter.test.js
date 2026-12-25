@@ -347,11 +347,16 @@ const TEXTE = 'LECON DE TEST M1 : LA GRAVITATION UNIVERSELLE.\nDeux corps s atti
   console.log('12) Sections brouillon : données conservées intégralement');
   {
     const db = freshFake();
-    const r = await quickAddSection(UID, { rawInput: TEXTE, source: 'photos', opId: 'opid-m1-draft-00001' });
+    /* ✅ mission 6 (C3) — ocrBilled est désormais la vérité SERVEUR : la source
+       « photos » ne suffit plus, il faut un pipeline OCR vérifié (uid + doc
+       ocr_pipelines existant) passé par le client. */
+    const ocrPipelines = require('../api/_ocr_pipeline.js');
+    await ocrPipelines.reserveOcrPipeline(db, UID, 'ocrpipe-m1-1', 1);
+    const r = await quickAddSection(UID, { rawInput: TEXTE, source: 'photos', pipelineId: 'ocrpipe-m1-1', opId: 'opid-m1-draft-00001' });
     const rec = FS.store.get(`${chapterPath(UID, r.subject, r.chapterId)}/sections/${r.sectionId}`);
     check('analysisStatus draft', rec.data.analysisStatus === 'draft');
     check('rawInput conservé mot pour mot', rec.data.rawInput === TEXTE);
-    check('ocrBilled true pour photos', rec.data.ocrBilled === true);
+    check('ocrBilled true SEULEMENT avec un pipeline OCR vérifié (source + pipelineId)', rec.data.ocrBilled === true && rec.data.ocrPipelineId === 'ocrpipe-m1-1');
     check('profile/subjectLabel remplis', typeof rec.data.profile === 'string' && rec.data.subjectLabel.length > 0);
     check('le brouillon COMPTE dans le réel (recalcul inclusif)', countSections(UID, r.subject, r.chapterId) === 1 && storedCounter(UID, r.subject, r.chapterId) === 1);
   }
@@ -399,7 +404,7 @@ const TEXTE = 'LECON DE TEST M1 : LA GRAVITATION UNIVERSELLE.\nDeux corps s atti
     const page = fs.readFileSync(path.join(__dirname, '..', 'arv-progress.html'), 'utf8');
     const index = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
     const progSrc = fs.readFileSync(path.join(__dirname, '..', 'api', 'progress.js'), 'utf8');
-    check('client : opId généré UNE fois et réutilisé par la retente (params stables)', /const opId = \(window\.crypto[\s\S]{0,300}const acSubmitParams[\s\S]{0,220}const submitOnce = \(\) => callApi\('quickAddSection', acSubmitParams/.test(page));
+    check('client : opId généré UNE fois et réutilisé par la retente (params stables)', /const opId = \(window\.crypto[\s\S]{0,300}const acSubmitParams[\s\S]{0,600}const submitOnce = \(\) => callApi\('quickAddSection', acSubmitParams/.test(page));
     /* ✅ mission CORR 2 — le drapeau frais est désormais scoppé par compte (ArvexaUserStore) : l'impératif M1 reste vérifié sous sa nouvelle forme */
     check('client : drapeau frais posé après création (page + sessionStorage scoppé)', page.includes('__dashFreshNeeded = true;') && page.includes("ArvexaUserStore.sset('arvexa_dash_fresh_at'"));
     check('client cahier : lecture noCache:true quand frais, cache conservé sinon', page.includes("callApi('getDashboard', __dashFreshNeeded ? { noCache: true } : {})"));

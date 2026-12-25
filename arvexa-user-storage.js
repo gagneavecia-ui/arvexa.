@@ -27,6 +27,14 @@ GARANTIES (demandes explicites de la mission) :
      un changement de compte. Un utilisateur déconnecté ne peut donc lire
      aucun cache personnel ; les espaces « clé@uid » des autres comptes
      restent intacts (rien n'est détruit).
+  2c. ✅ MISSION 6 (C1) — BARRIÈRE D'AUTHENTIFICATION : l'identité démarre
+     NON confirmée à CHAQUE chargement (mémoire) et n'est établie que par un
+     événement Firebase Auth confirmé (confirmUid/revoke). Aucune valeur
+     persistée (active_uid, session, last_uid) ne prouve une identité : les
+     caches personnels ne sont servis qu'après confirmation — même avec un
+     ancien UID enregistré ou quand Firebase met du temps. Les événements
+     « storage » inter-onglets révoquent immédiatement une identité
+     contredite (déconnexion dans un autre onglet).
   2b. ✅ REVUE v1.1 — RÉPONSES TARDIVES : sessionToken()/isCurrentSession()
      permettent aux pages de capturer l'identité au départ d'une requête et
      de l'abandonner si le compte a changé pendant l'aller-retour réseau
@@ -59,13 +67,46 @@ Lecture aussi possible par les pages pour un cache éphémère : sget/sset
   // autres comptes restent en place (rien n'est détruit) : ils ne sont
   // simplement JAMAIS servis sans identité confirmée.
 
-  // ── uid du compte Firebase EFFECTIVEMENT authentifié (ou null) ──
-  function uid() {
+  // ── ✅ MISSION 6 (C1) — BARRIÈRE D'AUTHENTIFICATION AU DÉMARRAGE ──
+  // L'identité commence dans un état NON confirmé à CHAQUE nouveau
+  // chargement de page (mémoire du module, jamais persistée) et n'est
+  // établie QUE par un événement Firebase Auth confirmé, via confirmUid()
+  // (appelé par arvexa-sync.js, auth-guard.js et les pages à auth inline).
+  // RIEN de ce qui est stocké (active_uid, arvexa_session, arvexa_last_uid)
+  // ne constitue une preuve d'identité : tant que Firebase n'a pas confirmé,
+  // uid() renvoie null et AUCUN cache personnel n'est lu, restauré ni
+  // affiché — y compris pour un ancien UID encore enregistré, ou quand
+  // Firebase met du temps à confirmer.
+  var confirmedId = null;
+  function uid() { return confirmedId; }
+
+  /* Confirmation Firebase Auth (côté serveur d'identité : le sync / l'auth-guard) */
+  function confirmUid(id) {
+    id = String(id || '');
+    if (!id) { revoke(); return; }
+    var changed = confirmedId !== id;
+    confirmedId = id;
+    try { root.localStorage.setItem(ACTIVE_KEY, id); } catch (e0) {}
+    if (changed) checkSwitch(); // purge des clés globales si le compte a changé
     try {
-      var v = root.localStorage.getItem(ACTIVE_KEY);
-      if (v && typeof v === 'string' && v !== 'null' && v !== 'undefined') return v;
-    } catch (e) {}
-    return null;
+      if (typeof root.dispatchEvent === 'function' && typeof root.CustomEvent === 'function') {
+        root.dispatchEvent(new root.CustomEvent('arvexa-auth-confirmed', { detail: { uid: id } }));
+      }
+    } catch (e1) {}
+  }
+
+  /* Révocation (déconnexion confirmée, ou onglet qui voit la déconnexion d'un autre) */
+  function revoke() {
+    var changed = confirmedId !== null;
+    confirmedId = null;
+    checkSwitch(); // purge immédiate des caches globaux de l'ancienne session
+    if (changed) {
+      try {
+        if (typeof root.dispatchEvent === 'function' && typeof root.CustomEvent === 'function') {
+          root.dispatchEvent(new root.CustomEvent('arvexa-auth-revoked', { detail: {} }));
+        }
+      } catch (e2) {}
+    }
   }
 
   function scopedKey(key, id) { return key + '@' + id; }
@@ -218,6 +259,31 @@ Lecture aussi possible par les pages pour un cache éphémère : sget/sset
     checkSwitch(); // synchro immédiate
   }
 
+  /* ✅ mission 6 (C1) — ÉVÉNEMENTS « storage » ENTRE ONGLETS : un autre
+     onglet vient de changer l'identité persistée (connexion d'un autre
+     compte, déconnexion). La valeur persistée ne CONFIRME jamais rien, mais
+     elle CONTRADIT notre identité confirmée : la session locale de cet
+     onglet est RÉVOQUÉE immédiatement (caches globaux purgés, plus aucun
+     accès personnel) jusqu'à la prochaine confirmation Firebase de CET
+     onglet — déconnexion dans un onglet pendant que l'autre est ouvert. */
+  function onStorageEvent(ev) {
+    try {
+      if (!ev || (ev.key !== ACTIVE_KEY && ev.key !== 'arvexa_session')) return;
+      checkSwitch();
+      if (confirmedId !== null) {
+        var persisted = null;
+        try {
+          var v = root.localStorage.getItem(ACTIVE_KEY);
+          if (v && v !== 'null' && v !== 'undefined') persisted = v;
+        } catch (e0) {}
+        if (persisted !== confirmedId) revoke();
+      }
+    } catch (e1) {}
+  }
+  if (typeof root.addEventListener === 'function') {
+    root.addEventListener('storage', onStorageEvent);
+  }
+
   // Veille légère : 300 ms + retours d'onglet (pageshow/focus/visibility)
   // ✅ défensif : sous Node (tests) root n'a ni addEventListener ni document.
   setInterval(function () { checkSwitch(); }, 300);
@@ -228,19 +294,21 @@ Lecture aussi possible par les pages pour un cache éphémère : sget/sset
       if (root.document && root.document.visibilityState === 'visible') checkSwitch();
     });
   }
-  // premier passage : ancre sans purge (l'état au chargement EST celui du
-  // dernier compte connu — le sync d'arvexa-sync.js gère l'isolation à ce
-  // moment-là ; on purge uniquement quand le compte CHANGE ensuite)
-  currentId = uid();
+  /* ✅ mission 6 (C1) — plus d'ANCRE au chargement : l'état au démarrage est
+     TOUJOURS non confirmé (currentId = null). La première confirmation
+     Firebase déclenche la purge des caches globaux si nécessaire. */
+  currentId = null;
 
   root.ArvexaUserStore = {
     uid: uid,
     get: get, set: set, remove: remove,
     sget: sget, sset: sset, sremove: sremove,
     onSwitch: onSwitch,
+    confirmUid: confirmUid,               // ✅ mission 6 (C1) — confirmation Firebase Auth
+    revoke: revoke,                       // ✅ mission 6 (C1) — déconnexion / contradiction
     sessionToken: sessionToken,           // ✅ revue — garde anti-réponse-tardive
     isCurrentSession: isCurrentSession,   // ✅ revue — vérifie un jeton capturé
-    version: '1.1'
+    version: '1.2'
   };
 
   // ✅ testabilité (tests/five-issues.test.js) : injecter des stockages factices
@@ -248,5 +316,11 @@ Lecture aussi possible par les pages pour un cache éphémère : sget/sset
   root.ArvexaUserStore.__setStorages = function (ls, ss) {
     root.localStorage = ls;
     root.sessionStorage = ss;
+    confirmedId = null; /* ✅ mission 6 (C1) — nouveau chargement simulé : état non confirmé */
   };
+  /* ✅ mission 6 (C1) — testabilité (sous Node, root.addEventListener n'existe
+     pas) : injecter l'événement storage reçu par CET onglet. */
+  root.ArvexaUserStore.__onStorageEvent = onStorageEvent;
+  root.ArvexaUserStore.__confirm = function (id) { if (id) confirmUid(id); else revoke(); };
+  root.ArvexaUserStore.__revoke = function () { revoke(); };
 })(typeof self !== 'undefined' ? self : this);

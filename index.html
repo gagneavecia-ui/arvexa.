@@ -2987,7 +2987,7 @@ API : window.ArvexaProgress.{notifyChange, chapterTotal, subjectTotals, getStats
      écrits dans arvexa_session. Ici ils sont relis AVANT tout le reste pour
      peindre « Examen national 2027 » / « BEPC 2027 » / objectif + le prénom dès la
      première image ; onSnapshot rafraîchit la copie locale en arrière-plan. */
-  (function () {
+  window.__arvexaPaintInstantProfile = function () {
     try {
       var sess = null;
       try { sess = JSON.parse(localStorage.getItem('arvexa_session') || 'null'); } catch (e0) { sess = null; }
@@ -3041,7 +3041,24 @@ API : window.ArvexaProgress.{notifyChange, chapterTotal, subjectTotals, getStats
       var cdS = document.getElementById('countdownDate');
       if (cdS && CLs && CLs.full) cdS.textContent = 'Classe : ' + CLs.full(cidS, profS.customClass || '', profS.series || '');
     } catch (eH) {}
-  })();
+  };
+  window.__arvexaPaintInstantProfile();
+
+  /* ✅ mission 6 (C1) — BARRIÈRE D'AUTHENTIFICATION : les premiers passages
+     ne servent RIEN de personnel (uid() → null tant que Firebase Auth n'a
+     pas confirmé CE chargement) ; à la confirmation, la peinture instantanée
+     (snapshot de session + porte persistante des caches du compte) est
+     rejouée avec l'identité confirmée. Actualisation, fermeture/réouverture
+     et changement de compte repartent toujours d'un état non confirmé. */
+  try {
+    window.addEventListener('arvexa-auth-confirmed', function () {
+      try { if (typeof window.__arvexaApplyInstant === 'function') window.__arvexaApplyInstant(); } catch (e1) {}
+      try { if (typeof window.__arvexaPaintInstantProfile === 'function') window.__arvexaPaintInstantProfile(); } catch (e2) {}
+    });
+    window.addEventListener('arvexa-auth-revoked', function () {
+      try { if (typeof window.__arvexaApplyInstant === 'function') window.__arvexaApplyInstant(); } catch (e3) {}
+    });
+  } catch (eL) {}
 
   window.__arvexaApplyInstant = function () {
     var snap = window.__ARVEXA_INSTANT__;

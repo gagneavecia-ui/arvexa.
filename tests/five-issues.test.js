@@ -77,9 +77,11 @@ section('C2 — Isolation RÉELLE du LocalStorage/SessionStorage par UID');
   store.__setStorages(LS, SS);
   // ⚠️ la détection de switch tourne aussi en tâche de fond (300 ms) ; en test
   // on la déclenche SYNCHRONIQUEMENT via onSwitch pour un comportement déterministe.
+  /* ✅ mission 6 (C1) — seedActive simule maintenant une confirmation
+     Firebase Auth réelle : la valeur persistée SEULE ne confirme rien. */
   const seedActive = (id) => {
     LS.setItem('arvexa_sync_active_uid', id === null ? 'null' : id);
-    store.onSwitch(function () {});
+    store.__confirm(id || null);
   };
   const cacheKey = (k, uid) => k + '@' + uid;
 
@@ -127,9 +129,9 @@ section('C2 — Isolation RÉELLE du LocalStorage/SessionStorage par UID');
   ok('C2 : les caches dashboard/smart de l\'accueil sont scoppés', read('index.html').includes("ArvexaUserStore.set('arvexa_dash_cache_v1'") && read('index.html').includes("ArvexaUserStore.set('arv_smart_cache_v1'"));
 
   /* ── ✅ REVUE INDÉPENDANTE — identité STRICTE + réponses tardives ── */
-  ok('REVUE : uid() ne lit PLUS arvexa_session ni arvexa_last_uid (autorité unique : arvexa_sync_active_uid)', (() => {
+  ok('REVUE v1.2 : uid() ne lit RIEN du stockage — l\'identité vient uniquement de la confirmation Firebase en mémoire', (() => {
     const m = read('arvexa-user-storage.js');
-    return !/SESSION_KEY|LAST_KEY/.test(m) && m.indexOf("typeof v === 'string' && v !== 'null'") !== -1;
+    return m.indexOf('var confirmedId = null;') !== -1 && m.indexOf('function uid() { return confirmedId; }') !== -1 && !/SESSION_KEY|LAST_KEY/.test(m);
   })());
   ok('REVUE : une ancienne valeur arvexa_last_uid (et/ou arvexa_session) ne permet JAMAIS de contourner l\'authentification', (() => {
     seedActive(null); // aucun compte confirmé
@@ -367,6 +369,61 @@ section('C8 — Validation flashcards CÔTÉ SERVEUR (avant toute déclaration d
   ok('C8 : cartes sans réponse refusées', !P(mk(5, true, false)).valid);
   ok('C8 : réponse valide mais incomplète refusée', !P(mk(5) + 'texte incomplet').valid);
   ok('C8 : arv.js — validation AVANT persistance/réponse, retry de correction, erreur FLASH_INVALID après remboursement', read('api/arv.js').includes('let parsed = parseFlashCardsReply(reply);') && read('api/arv.js').includes("throw Object.assign(new Error('flash_invalid:' + parsed.reason), { code: 'FLASH_INVALID' });") && read('api/arv.js').includes("code: 'FLASH_INVALID'"));
+}
+
+/* ════════════ mission 6 — C1 barrière d'authentification au démarrage ════════════ */
+section('C1 — Barrière d\'authentification : identité NON confirmée au chargement, Firebase seul juge');
+{
+  /* même instance du module (cache require) — storages factices locaux */
+  const store = require('../arvexa-user-storage.js').ArvexaUserStore;
+  const cacheKey = (k, uid) => k + '@' + uid;
+  const fakeStorage = () => { const m = new Map(); return { getItem: (k) => (m.has(k) ? m.get(k) : null), setItem: (k, v) => m.set(k, String(v)), removeItem: (k) => m.delete(k), key: (i) => Array.from(m.keys())[i] || null, get length() { return m.size; }, _map: m }; };
+  const LS = fakeStorage(), SS = fakeStorage();
+  /* nouveau « chargement de page » : storages réinjectés → état non confirmé */
+  store.__setStorages(LS, SS);
+  LS.setItem('arvexa_sync_active_uid', 'uid-A');           /* ancien UID enregistré */
+  LS.setItem('arvexa_session', JSON.stringify({ uid: 'uid-A', firstName: 'Alice' }));
+  LS.setItem('arvexa_last_uid', 'uid-A');
+  ok('C1 : au démarrage, l\'identité commence NON confirmée — un ancien UID en LocalStorage ne prouve RIEN (aucun cache servi)', store.uid() === null && store.get('arvexa_user_data', null) === null);
+  ok('C1 : Firebase met du temps à confirmer → rien ne s\'affiche pendant l\'attente (même avec session + last_uid)', store.sget('arvexa_index_snapshot', null) === null && store.uid() === null);
+
+  /* ✅ mission 6 — testabilité : injecter le storages des données du compte (confirmation) */
+  LS.setItem(cacheKey('arvexa_user_data', 'uid-A'), JSON.stringify({ __uid: 'uid-A', v: { firstName: 'Alice', classId: 'c1' }, at: Date.now() }));
+  store.__confirm('uid-A'); /* événement Firebase Auth confirmé */
+  ok('C1 : seul un événement Firebase confirmé établit l\'UID — les caches du compte deviennent servis', store.uid() === 'uid-A' && store.get('arvexa_user_data', null).firstName === 'Alice');
+
+  ok('C1 : déconnexion confirmée (revoke) → plus aucun accès personnel, caches globaux purgés', (() => {
+    store.__revoke();
+    return store.uid() === null && store.get('arvexa_user_data', null) === null;
+  })());
+  ok('C1 : la déconnexion NE détruit PAS les espaces scoppés du compte sortant', Boolean(LS.getItem(cacheKey('arvexa_user_data', 'uid-A'))));
+
+  ok('C1 : actualisation / nouveau chargement → état NON confirmé même si l\'UID persisté existe', (() => {
+    store.__setStorages(LS, SS);
+    return store.uid() === null && store.get('arvexa_user_data', null) === null;
+  })());
+
+  ok('C1 : storage event inter-onglets — la déconnexion dans l\'onglet A révoque l\'identité de l\'onglet B immédiatement', (() => {
+    store.__confirm('uid-A');               /* onglet B : A confirmé */
+    const okBefore = store.get('arvexa_user_data', null).firstName === 'Alice';
+    LS.setItem('arvexa_sync_active_uid', 'null'); /* l'onglet A écrit la déconnexion dans le stockage PARTAGÉ */
+    store.__onStorageEvent({ key: 'arvexa_sync_active_uid', newValue: 'null' }); /* B reçoit l'événement */
+    return okBefore && store.uid() === null && store.get('arvexa_user_data', null) === null;
+  })());
+  ok('C1 : storage event — un changement de compte contradictoire révoque aussi (l\'onglet attend SA confirmation Firebase)', (() => {
+    store.__confirm('uid-A');
+    LS.setItem('arvexa_sync_active_uid', 'uid-B'); /* un autre compte se connecte ailleurs */
+    store.__onStorageEvent({ key: 'arvexa_sync_active_uid', newValue: 'uid-B' });
+    const revoked = store.uid() === null;
+    store.__confirm('uid-B');               /* Firebase confirme B dans cet onglet */
+    return revoked && store.uid() === 'uid-B' && store.get('arvexa_user_data', null) === null;
+  })());
+
+  ok('C1 : les pages confirment par Firebase (sync + auth-guard + flashcards + deck) et index rejoue la peinture à la confirmation', read('arvexa-sync.js').includes('window.ArvexaUserStore.confirmUid(uid)') && read('arvexa-sync.js').includes('window.ArvexaUserStore.revoke()') && read('auth-guard.js').includes('window.ArvexaUserStore.confirmUid(user.uid)') && read('auth-guard.js').includes('window.ArvexaUserStore.revoke()') && read('flashcards.html').includes('window.ArvexaUserStore.confirmUid(user.uid)') && read('flashcards-deck.html').includes('window.ArvexaUserStore.confirmUid(user.uid)') && read('index.html').includes("addEventListener('arvexa-auth-confirmed'"));
+  ok('C1 : les pages publiques (auth-choice, login) ne sont pas bloquées — la barrière ne touche QUE les caches personnels', (() => {
+    const ac = read('auth-choice.html');
+    return ac.includes('ArvexaUserStore') === false;
+  })());
 }
 
 /* ════════════ bilan ════════════ */

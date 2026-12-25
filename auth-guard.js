@@ -133,6 +133,17 @@ export async function requireAuth({
     if (user) lastKnownUid = user.uid;
     cleanup();  // ✅ C5 — unsubscribe systématique
 
+    /* ✅ mission 6 (C1) — BARRIÈRE D'AUTHENTIFICATION : la confirmation
+       Firebase de CETTE page établit l'identité AVANT que la page peinte
+       (onUser) — les caches personnels ne sont servis qu'ici. Un départ
+       sans utilisateur révoque tout accès personnel. */
+    try {
+      if (window.ArvexaUserStore && typeof window.ArvexaUserStore.confirmUid === 'function') {
+        if (user) window.ArvexaUserStore.confirmUid(user.uid);
+        else window.ArvexaUserStore.revoke();
+      }
+    } catch (eConfirm) {}
+
     if (user) {
       console.log("[AuthGuard] Session restaurée");
       if (typeof onUser === "function") onUser(user);
@@ -164,6 +175,14 @@ export async function requireAuth({
     if (resolved) {
       if (user) {
         if (looseTimer) { clearInterval(looseTimer); looseTimer = null; }
+        /* ✅ mission 6 (C1) — changement de compte confirmé par Firebase :
+           ré-confirmer l'identité (les caches de l'ancien compte sont
+           purgés par le module au switch). */
+        try {
+          if (window.ArvexaUserStore && typeof window.ArvexaUserStore.confirmUid === 'function') {
+            window.ArvexaUserStore.confirmUid(user.uid);
+          }
+        } catch (eRe) {}
         if (user.uid !== lastKnownUid) {
           lastKnownUid = user.uid;
           try {

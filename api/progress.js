@@ -4270,16 +4270,14 @@ async function autoAddSection(uid, body) {
     subject, chapterId, chapterRef, trimmed, quota
   });
 
-  /* ✅ v10.20 — ÉQUITÉ TARIFAIRE (audit) : le pipeline Photo/PDF appelle déjà
-     le kit OCR (/api/arv?kit=1) qui débite 1 requête de la réserve « résumé ».
+  /* ✅ mission 6 (C3) — ÉQUITÉ TARIFAIRE : le pipeline Photo/PDF appelle le
+     kit OCR (/api/arv?kit=1) qui débite 1 requête de la réserve « résumé ».
      La règle produit (« 1 requête = extraction + cours résumé + questionnaires
-     + carte mentale ») impose UNE SEULE facturation par pipeline : quand la
-     demande provient du pipeline photo/PDF (pipelineOcrBilled=1, posé par
-     arv-progress.html uniquement après un OCR déjà débité), la création de la
-     section ne re-débite pas — le 1ᵉʳ débit (OCR) est la requête payée.
-     Sûr contre l'abus : forger le drapeau ne descend jamais sous 1 requête
-     par pipeline réussi (l'OCR seul reste payant), et le remboursement n'a
-     lieu que si CETTE création a réellement consommé un crédit (creditMode). */
+     + carte mentale ») impose UNE SEULE facturation par pipeline : la
+     complétion n'est compensée que si le SERVEUR a vérifié un pipeline OCR
+     réel (uid propriétaire, statut completed, jamais compensée) via
+     api/_ocr_pipeline.js. Aucun champ client (ancien « pipelineOcrBilled »,
+     « source ») ne décide plus de la facturation ni du remboursement. */
   /* ✅ mission 6 (C3/C4) — PLUS DE DRAPEAU CLIENT : la compensation ne
      dépend plus de « pipelineOcrBilled » (champ forgé par le client) mais
      d'un pipeline OCR VÉRIFIÉ par le serveur (uid propriétaire, statut

@@ -146,16 +146,41 @@ async function activateCheckoutInner(db, pendingRef, pending, paidAmount, meta =
        créés à partir d'une donnée malformée. */
     const creditsAmount = pending.credits;
     const validityDays = pending.validityDays;
-    // ⚡ v8.64a — CRÉDITS PAR PAGE : pending.creditPage ('resume'|'chat'|'exam')
-    // désigne la réserve DÉDIÉE à créditer ; null = réserve globale héritée.
-    // La valeur vient du produit Firestore relu par creer-checkout — jamais
-    // du client. ✅ v8.77a — 'flash' ajouté (packs Flash Cards du retapage
-    // Marketplace ; productId « pack:flash-N » du catalogue serveur).
-    creditPage = ['resume', 'chat', 'exam', 'flash'].includes(String(pending.creditPage || ''))
-      ? String(pending.creditPage)
-      : null;
+    // ⚡ v8.64a — CRÉDITS PAR PAGE : pending.creditPage ('resume'|'chat'|'exam'
+    // |'flash') désigne la réserve DÉDIÉE à créditer ; absent/null = réserve
+    // globale héritée (compatibilité anciens packs). La valeur vient du
+    // produit Firestore relu par creer-checkout — jamais du client.
+    // ✅ v8.77a — 'flash' ajouté (packs Flash Cards du retapage Marketplace ;
+    // productId « pack:flash-N » du catalogue serveur).
+    // ✅ mission FINALE — VALIDATION STRICTE : absent ou explicitement null →
+    // réserve globale héritée (contrat historique conservé) ; valeur valide →
+    // acceptée ; toute valeur fournie INCONNUE (chaîne vide, page inconnue,
+    // nombre, objet) → REFUS explicite (credits_grant_refused:PAGE_UNKNOWN,
+    // verrou relâché par le filet de activateCheckout) — JAMAIS de conversion
+    // silencieuse en null : un pack dédié ne doit jamais atterrir dans la
+    // réserve globale à cause d'une erreur de configuration. Les pages
+    // acceptées correspondent EXACTEMENT au catalogue serveur de
+    // api/creer-checkout.mjs et aux réserves de api/_credits.js (PAGES).
+    const ACTIVATION_PAGES = ['resume', 'chat', 'exam', 'flash'];
+    if (pending.creditPage !== undefined && pending.creditPage !== null
+        && !ACTIVATION_PAGES.includes(pending.creditPage)) {
+      console.error('🚫 creditPage inconnu pour le checkout', pendingRef.id, ':', JSON.stringify(pending.creditPage), '— activation refusée (pack dédié jamais converti en global).');
+      throw new Error('credits_grant_refused:PAGE_UNKNOWN:' + pendingRef.id);
+    }
+    creditPage = (pending.creditPage === undefined || pending.creditPage === null)
+      ? null
+      : String(pending.creditPage);
     const { addCredits } = await import('./_credits.js');
-    const creditResult = await addCredits(db, pending.uid, { credits: creditsAmount, validityDays, page: creditPage });
+    /* ✅ mission FINALE — IDEMPOTENCE TRANSACTIONNELLE DES ACHATS :
+       grantId = pendingRef.id — le journal d'attribution est créé dans la
+       MÊME transaction Firestore que la modification du solde. Si une panne
+       interrompt le checkout APRÈS l'attribution (avant l'historique et le
+       statut), le verrou est relâché (retour « pending ») et la reprise du
+       MÊME checkout retrouve le journal → déjà accordé, AUCUN crédit
+       supplémentaire, mais l'historique et le statut sont finalisés
+       normalement. Une nouvelle commande (autre référence) reçoit ses
+       propres crédits. */
+    const creditResult = await addCredits(db, pending.uid, { credits: creditsAmount, validityDays, page: creditPage, grantId: pendingRef.id });
     if (!creditResult || creditResult.refused) {
       /* ✅ mission audit — données produit invalides → AUCUN crédit, AUCUN
          statut « granted » : le verrou est relâché (retour « pending » par le
@@ -283,7 +308,7 @@ async function activateCheckoutInner(db, pendingRef, pending, paidAmount, meta =
     const u = userSnap.data() || {};
     const nom = escapeMarkdown(u.fullName || u.firstName || 'Élève ARVEXA');
     const email = u.email ? escapeMarkdown(u.email) : '';
-    const PAGE_LABELS = { resume: 'Résumés', chat: 'Questionnaires / Discussion', exam: 'Examens' };
+    const PAGE_LABELS = { resume: 'Résumés', chat: 'Questionnaires / Discussion', exam: 'Examens', flash: 'Flash Cards' }; /* ✅ mission FINALE — « flash » ajouté (notifications) */
     const detail = pending.kind === 'credits'
       ? `Pack ${creditPage ? PAGE_LABELS[creditPage] : 'de requêtes'} \(+${Math.max(1, Math.floor(Number(pending.credits) || 0))} requêtes\)`
       : `Abonnement ${pending.plan === 'annual' ? 'annuel' : 'mensuel'}`;

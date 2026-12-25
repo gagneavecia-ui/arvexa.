@@ -244,8 +244,246 @@ const NEWPID = () => 'sec-' + Math.random().toString(36).slice(2, 12);
   console.log('C. Tests d\'isolation — exécutés par la suite mission Node (module client + fake storages) : C1 (8 checks) + C2 + REVUE');
   check('C-isolation : couverture déléguée et documentée (tests 104 ✅ de tests/five-issues.test.js : barrière C1, storage events, réponse tardive, A→B)', true);
 
+  /* ══════════ D. ✅ MISSION FINALE — IDEMPOTENCE DES ACHATS ══════════ */
+  console.log('D. Idempotence des achats — addCredits(grantId) + activateCheckout (reprise après panne)');
+  const activation = await import('../../api/_activation.mjs');
+
+  const uidG = await freshUid('grant');
+  const gD1 = await credits.addCredits(db, uidG, { credits: 3, validityDays: 30, page: 'exam', grantId: 'ARV-D1' });
+  let bD = await balances(uidG);
+  check('D1 : première attribution avec grantId → créditée (exam 5 → 8), journal posé', !gD1.refused && !gD1.alreadyGranted && bD.exam === 8 && Boolean(await ledger(uidG, 'grant:ARV-D1')), { gD1: gD1, bD: bD });
+  const gD2 = await credits.addCredits(db, uidG, { credits: 3, validityDays: 30, page: 'exam', grantId: 'ARV-D1' });
+  bD = await balances(uidG);
+  check('D2 : MÊME grantId → alreadyGranted, solde INCHANGÉ (8, jamais 11)', gD2.alreadyGranted === true && !gD2.refused && bD.exam === 8, { gD2: gD2, bD: bD });
+  const gD3 = await credits.addCredits(db, uidG, { credits: 4, validityDays: 30, page: 'exam', grantId: 'ARV-D1' });
+  bD = await balances(uidG);
+  check('D3 : même grantId, montant DIFFÉRENT → REFUS (GRANT_PROOF_MISMATCH), solde + journal intacts', gD3.refused === true && gD3.code === 'GRANT_PROOF_MISMATCH' && bD.exam === 8 && (await ledger(uidG, 'grant:ARV-D1')).credits === 3, { gD3: gD3, bD: bD });
+  const gD4 = await credits.addCredits(db, uidG, { credits: 3, validityDays: 30, page: 'resume', grantId: 'ARV-D1' });
+  bD = await balances(uidG);
+  check('D4 : même grantId, page DIFFÉRENTE → REFUS, aucune poche touchée', gD4.refused === true && bD.exam === 8 && bD.resume === 5, { gD4: gD4, bD: bD });
+  const uidG2 = await freshUid('grant2');
+  const gD5 = await credits.addCredits(db, uidG2, { credits: 3, validityDays: 30, page: 'exam', grantId: 'ARV-D1' });
+  bD = await balances(uidG2);
+  check('D5 : même grantId, AUTRE utilisateur → crédité dans SON espace, jamais mélangé', !gD5.refused && bD.exam === 8 && (await balances(uidG)).exam === 8, { gD5: gD5, bD: bD });
+  const uidG3 = await freshUid('grant3');
+  await db.collection('users').doc(uidG3).collection('credit_ledger').doc('grant:ARV-D6').set({ type: 'grant', grantId: 'ARV-D6', uid: uidG3, credits: 'trois', validityDays: 30, page: 'exam', expiryMs: 123 });
+  const gD6 = await credits.addCredits(db, uidG3, { credits: 3, validityDays: 30, page: 'exam', grantId: 'ARV-D6' });
+  bD = await balances(uidG3);
+  check('D6 : journal MALFORMÉ → REFUS, preuve JAMAIS écrasée, anomalie journalisée', gD6.refused === true && bD.exam === 5 && (await ledger(uidG3, 'grant:ARV-D6')).credits === 'trois' && Boolean(await ledger(uidG3, 'grant_anomaly:ARV-D6')), { gD6: gD6, bD: bD });
+
+  /* D7 — SCÉNARIO CRITIQUE : attribution PUIS panne AVANT historique/statut,
+     puis reprise du MÊME checkout : exactement UNE attribution au total. */
+  const uidCk = await freshUid('ck');
+  const refD7 = 'ARV-TEST-D7-' + Math.random().toString(36).slice(2, 8);
+  const pendingD7 = { uid: uidCk, kind: 'credits', productId: 'pack:resume-5', productTitle: 'Résumé · 5 requêtes', credits: 2, validityDays: 30, creditPage: 'resume', amount: 700, status: 'pending' };
+  await db.collection('saspayPendingCheckouts').doc(refD7).set(pendingD7);
+  /* étape 1 — l'attribution RÉELLE de activateCheckoutInner (la vraie
+     addCredits, vraie transaction) … puis la PANNE : on s'arrête net —
+     aucun historique, aucun statut (le verrou sera relâché comme après
+     une vraie erreur). */
+  const firstGrant = await credits.addCredits(db, uidCk, { credits: 2, validityDays: 30, page: 'resume', grantId: refD7 });
+  bD = await balances(uidCk);
+  const pend1 = (await db.collection('saspayPendingCheckouts').doc(refD7).get()).data();
+  const noPurch1 = !((await db.collection('users').doc(uidCk).collection('purchases').doc(refD7).get()).exists);
+  check('D7-a : attribution effectueé puis panne simulée (resume 5 → 7, checkout pending, SANS historique)', firstGrant.refused !== true && bD.resume === 7 && pend1.status === 'pending' && noPurch1, { bD: bD, st: pend1.status, noPurch1: noPurch1 });
+  /* étape 2 — REPRISE : le webhook/cron ré-active le MÊME checkout. */
+  const actD7 = await activation.activateCheckout(db, db.collection('saspayPendingCheckouts').doc(refD7), pend1, 700, { processedVia: 'test-reprise' });
+  bD = await balances(uidCk);
+  const purchD7 = (await db.collection('users').doc(uidCk).collection('purchases').doc(refD7).get()).data();
+  const pendD7 = (await db.collection('saspayPendingCheckouts').doc(refD7).get()).data();
+  check('D7-b : reprise → crédité UNE SEULE FOIS au total (resume 7, jamais 9)', actD7.activated === true && bD.resume === 7, { actD7: actD7, bD: bD });
+  check('D7-c : reprise → historique ET statut finalisés (purchases granted, checkout processed)', Boolean(purchD7) && purchD7.status === 'granted' && pendD7.status === 'processed', { p: purchD7, s: pendD7.status });
+
+  /* D8 : deux activations SIMULTANÉES du même checkout → une seule attribution */
+  const uidCk2 = await freshUid('ck2');
+  const refD8 = 'ARV-TEST-D8-' + Math.random().toString(36).slice(2, 8);
+  const pendingD8 = { uid: uidCk2, kind: 'credits', productId: 'pack:exam-1', productTitle: 'Examen · 1 requête', credits: 2, validityDays: 30, creditPage: 'exam', amount: 350, status: 'pending' };
+  await db.collection('saspayPendingCheckouts').doc(refD8).set(pendingD8);
+  const pendRefD8 = db.collection('saspayPendingCheckouts').doc(refD8);
+  const aD8 = await Promise.all([
+    activation.activateCheckout(db, pendRefD8, pendingD8, 350, { processedVia: 'test-a' }),
+    activation.activateCheckout(db, pendRefD8, pendingD8, 350, { processedVia: 'test-b' })
+  ]);
+  bD = await balances(uidCk2);
+  const effectiveD8 = aD8.filter((x) => x.activated === true).length;
+  check('D8 : deux activations SIMULTANÉES → UNE seule attribution (exam 7, jamais 9)', effectiveD8 === 1 && bD.exam === 7, { a: aD8, bD: bD });
+
+  /* D9 : nouvelle commande = autre référence = ses propres crédits */
+  const refD9 = 'ARV-TEST-D9-' + Math.random().toString(36).slice(2, 8);
+  const pendingD9 = { uid: uidCk2, kind: 'credits', productId: 'pack:exam-1', productTitle: 'Examen · 1 requête', credits: 1, validityDays: 30, creditPage: 'exam', amount: 350, status: 'pending' };
+  await db.collection('saspayPendingCheckouts').doc(refD9).set(pendingD9);
+  const actD9 = await activation.activateCheckout(db, db.collection('saspayPendingCheckouts').doc(refD9), pendingD9, 350, {});
+  bD = await balances(uidCk2);
+  check('D9 : NOUVELLE commande (autre référence) → reçoit ses propres crédits (exam 7 → 8)', actD9.activated === true && bD.exam === 8, { actD9: actD9, bD: bD });
+
+  /* D10 : creditPage INCONNU → REFUS, pack dédié jamais converti en global */
+  const uidCk3 = await freshUid('ck3');
+  const refD10 = 'ARV-TEST-D10-' + Math.random().toString(36).slice(2, 8);
+  const pendingD10 = { uid: uidCk3, kind: 'credits', credits: 2, validityDays: 30, creditPage: 'maths', amount: 700, status: 'pending' };
+  await db.collection('saspayPendingCheckouts').doc(refD10).set(pendingD10);
+  let threwD10 = '';
+  try {
+    await activation.activateCheckout(db, db.collection('saspayPendingCheckouts').doc(refD10), pendingD10, 700, {});
+  } catch (e) { threwD10 = String((e && e.message) || e); }
+  bD = await balances(uidCk3);
+  const pendD10 = (await db.collection('saspayPendingCheckouts').doc(refD10).get()).data();
+  check('D10 : creditPage inconnu → REFUS (credits_grant_refused:PAGE_UNKNOWN), solde intact, verrou relâché (pending)', threwD10.indexOf('PAGE_UNKNOWN') !== -1 && bD.resume === 5 && bD.global === 3 && pendD10.status === 'pending', { threwD10: threwD10, bD: bD, st: pendD10.status });
+
+  /* ══════════ E. ✅ MISSION FINALE — VALIDATION STRICTE DES PAGES ══════════ */
+  console.log('E. Validation stricte des pages — consumeCredits/refundCredits/reserveWithDebit');
+  const uidE = await freshUid('pages');
+  for (const p of ['', 'maths', 5, {}, ['resume']]) {
+    const rE = await credits.consumeCredits(db, uidE, 1, p, { reqId: 'E-' + Math.random().toString(36).slice(2, 8) });
+    const bE = await balances(uidE);
+    check('E : consume page ' + JSON.stringify(p) + ' → PAGE_UNKNOWN, soldes intacts', rE.allowed === false && rE.code === 'PAGE_UNKNOWN' && bE.resume === 5 && bE.global === 3, { rE: rE, bE: bE });
+  }
+  const rEU = await credits.consumeCredits(db, uidE, 1, undefined, { reqId: 'E-undef' });
+  let bE = await balances(uidE);
+  check('E : consume undefined → réserve globale HISTORIQUE acceptée (global 3 → 2)', rEU.allowed === true && rEU.mode === 'credits' && bE.global === 2 && bE.resume === 5, { rEU: rEU, bE: bE });
+  const rEN = await credits.consumeCredits(db, uidE, 1, null, { reqId: 'E-null' });
+  bE = await balances(uidE);
+  check('E : consume null → idem historique (global 2 → 1)', rEN.allowed === true && bE.global === 1, { rEN: rEN, bE: bE });
+  for (const p of ['', 'maths', 5, {}]) {
+    const rE2 = await credits.refundCredits(db, uidE, 1, p, { reqId: 'ER-' + Math.random().toString(36).slice(2, 8) });
+    const bE2 = await balances(uidE);
+    check('E : refund page ' + JSON.stringify(p) + ' → PAGE_UNKNOWN, soldes intacts', rE2.refused === true && rE2.code === 'PAGE_UNKNOWN' && bE2.resume === 5 && bE2.global === 1, { rE2: rE2, bE2: bE2 });
+  }
+  const uidE2 = await freshUid('pages2');
+  const rE3 = await ocr.reserveWithDebit(db, uidE2, 'sec-page-abs-1', { cost: 1, partsExpected: 1 });
+  let bE3 = await balances(uidE2);
+  check('E : reserve page ABSENTE → défaut documenté resume (resume 5 → 4)', rE3.ok === true && bE3.resume === 4 && bE3.global === 3, { rE3: rE3, bE3: bE3 });
+  const rE4 = await ocr.reserveWithDebit(db, uidE2, 'sec-page-glob-1', { cost: 1, page: 'global', partsExpected: 1 });
+  bE3 = await balances(uidE2);
+  check("E : reserve 'global' (contrat autorisé) → débite SEULEMENT la réserve globale (3 → 2)", rE4.ok === true && bE3.global === 2 && bE3.resume === 4, { rE4: rE4, bE3: bE3 });
+  for (const p of [null, '', 'maths', 5, {}]) {
+    const rE5 = await ocr.reserveWithDebit(db, uidE2, 'sec-page-bad-' + Math.random().toString(36).slice(2, 10), { cost: 1, page: p, partsExpected: 1 });
+    const bE5 = await balances(uidE2);
+    check('E : reserve page ' + JSON.stringify(p) + ' → PAGE_UNKNOWN, AUCUN débit/pipeline', rE5.ok === false && rE5.code === 'PAGE_UNKNOWN' && bE5.resume === 4 && bE5.global === 2, { rE5: rE5, bE5: bE5 });
+  }
+
+  /* ══════════ F. ✅ MISSION FINALE — CONFIRMATIONS STRICTES OCR ══════════ */
+  console.log('F. Remboursements OCR — résultat insuffisant JAMAIS accepté (injection de pannes réelles)');
+  const REAL_REFUND = credits.refundCredits;
+
+  /* F2 : résultat vide {} → PAS « refunded », verrou préservé, reprise → un seul remboursement */
+  const uidF2 = await freshUid('f2');
+  const P_F2 = NEWPID();
+  await ocr.reserveWithDebit(db, uidF2, P_F2, { cost: 1, page: 'resume', partsExpected: 1 });
+  let bF = await balances(uidF2);
+  const beforeF2 = bF.resume + bF.global;
+  credits.refundCredits = async () => ({});
+  const finF2 = await ocr.finishOcrPipeline(db, uidF2, P_F2, 'abandoned');
+  bF = await balances(uidF2);
+  const pF2 = await pipeDoc(P_F2);
+  check('F2 : résultat {} → REFUS de confirmation (pas « refunded »), verrou refunding PRÉSERVÉ, solde inchangé, anomalie', finF2.ok === false && finF2.status === 'refunding' && pF2.status === 'refunding' && bF.resume + bF.global === beforeF2 && Boolean(await ledger(uidF2, 'ocr-anomaly:' + P_F2)), { finF2: finF2, st: pF2.status, bF: bF });
+  credits.refundCredits = REAL_REFUND;
+  const finF2b = await ocr.finishOcrPipeline(db, uidF2, P_F2, 'abandoned');
+  bF = await balances(uidF2);
+  check('F2 : reprise après résultat vide → UN SEUL remboursement (total +1)', finF2b.ok === true && finF2b.status === 'refunded' && bF.resume + bF.global - beforeF2 === 1, { finF2b: finF2b, bF: bF });
+
+  /* F3 : montant inférieur → refus, reprise → un seul remboursement */
+  const uidF3 = await freshUid('f3');
+  const P_F3 = NEWPID();
+  await ocr.reserveWithDebit(db, uidF3, P_F3, { cost: 1, page: 'resume', partsExpected: 1 });
+  const beforeF3 = ((await balances(uidF3)).resume + (await balances(uidF3)).global);
+  credits.refundCredits = async () => ({ refunded: 0 });
+  const finF3 = await ocr.finishOcrPipeline(db, uidF3, P_F3, 'abandoned');
+  const pF3 = await pipeDoc(P_F3);
+  check('F3 : montant INFÉRIEUR (0 au lieu de 1) → pas « refunded », verrou préservé', finF3.ok === false && finF3.code === 'REFUND_AMOUNT_MISMATCH' && finF3.status === 'refunding' && pF3.status === 'refunding', { finF3: finF3, st: pF3.status });
+  credits.refundCredits = REAL_REFUND;
+  const finF3b = await ocr.finishOcrPipeline(db, uidF3, P_F3, 'abandoned');
+  const bF3 = await balances(uidF3);
+  check('F3 : reprise → UN SEUL remboursement effectif (total +1)', finF3b.ok === true && finF3b.status === 'refunded' && bF3.resume + bF3.global - beforeF3 === 1, { finF3b: finF3b, bF3: bF3 });
+
+  /* F4 : montant correct mais journal ABSENT → pas « refunded », reprise sûre */
+  const uidF4 = await freshUid('f4');
+  const P_F4 = NEWPID();
+  await ocr.reserveWithDebit(db, uidF4, P_F4, { cost: 1, page: 'resume', partsExpected: 1 });
+  credits.refundCredits = async () => ({ refunded: 1 }); /* annonce un succès SANS écrire le journal */
+  const finF4 = await ocr.finishOcrPipeline(db, uidF4, P_F4, 'abandoned');
+  const pF4 = await pipeDoc(P_F4);
+  check('F4 : montant annoncé SANS journal → REFUS (REFUND_PROOF_INVALID), pas « refunded »', finF4.ok === false && finF4.code === 'REFUND_PROOF_INVALID' && pF4.status === 'refunding', { finF4: finF4, st: pF4.status });
+  credits.refundCredits = REAL_REFUND;
+  const finF4b = await ocr.finishOcrPipeline(db, uidF4, P_F4, 'abandoned');
+  const bF4 = await balances(uidF4);
+  check('F4 : reprise → remboursement RÉEL et UNIQUE (resume restauré à 5, jamais 6)', finF4b.ok === true && finF4b.status === 'refunded' && bF4.resume === 5 && bF4.global === 3, { finF4b: finF4b, bF4: bF4 });
+
+  /* F5 : journal INCOHÉRENT (amount 2 ≠ débit 1) → pas « refunded » */
+  const uidF5 = await freshUid('f5');
+  const P_F5 = NEWPID();
+  await ocr.reserveWithDebit(db, uidF5, P_F5, { cost: 1, page: 'resume', partsExpected: 1 });
+  credits.refundCredits = async () => {
+    await db.collection('users').doc(uidF5).collection('credit_ledger').doc('refund:ocr:' + P_F5).set({ type: 'refund', page: 'resume', amount: 2, proof: 'consume:ocr:' + P_F5, fromPage: 1, fromGlobal: 0, at: new Date() });
+    return { refunded: 1 };
+  };
+  const finF5 = await ocr.finishOcrPipeline(db, uidF5, P_F5, 'abandoned');
+  const pF5 = await pipeDoc(P_F5);
+  credits.refundCredits = REAL_REFUND;
+  check('F5 : journal incohérent (amount 2 ≠ débit 1) → REFUS (REFUND_PROOF_INVALID), pas « refunded »', finF5.ok === false && finF5.code === 'REFUND_PROOF_INVALID' && pF5.status === 'refunding', { finF5: finF5, st: pF5.status });
+
+  /* F6 : résultat refusé → « failed » (refus déterministe), solde inchangé */
+  const uidF6 = await freshUid('f6');
+  const P_F6 = NEWPID();
+  await ocr.reserveWithDebit(db, uidF6, P_F6, { cost: 1, page: 'resume', partsExpected: 1 });
+  credits.refundCredits = async () => ({ refunded: 0, refused: true, code: 'WRONG_POCKET', update: null });
+  const finF6 = await ocr.finishOcrPipeline(db, uidF6, P_F6, 'abandoned');
+  const pF6 = await pipeDoc(P_F6);
+  credits.refundCredits = REAL_REFUND;
+  const bF6 = await balances(uidF6);
+  check('F6 : résultat refusé → « failed », aucun crédit créé ni restauré abusivement', finF6.ok === false && finF6.status === 'failed' && pF6.status === 'failed' && bF6.resume === 4, { finF6: finF6, st: pF6.status, bF6: bF6 });
+
+  /* F7 : compensation — résultat {} → PAS « compensated », reprise → une seule restitution */
+  const uidF7 = await freshUid('f7');
+  const P_F7 = NEWPID();
+  await ocr.reserveWithDebit(db, uidF7, P_F7, { cost: 1, page: 'resume', partsExpected: 1 });
+  await ocr.finishOcrPipeline(db, uidF7, P_F7, 'done');
+  const beforeF7 = ((await balances(uidF7)).resume + (await balances(uidF7)).global);
+  credits.refundCredits = async () => ({});
+  const cpF7 = await ocr.compensateOcrPipeline(db, uidF7, P_F7);
+  const pF7 = await pipeDoc(P_F7);
+  check('F7 : compensation résultat {} → PAS « compensated » (état failed RÉCUPÉRABLE), solde inchangé', cpF7.ok === false && pF7.compensation.state === 'failed' && (await balances(uidF7)).resume + (await balances(uidF7)).global === beforeF7, { cpF7: cpF7, comp: pF7.compensation });
+  credits.refundCredits = REAL_REFUND;
+  const cpF7b = await ocr.compensateOcrPipeline(db, uidF7, P_F7);
+  const bF7 = await balances(uidF7);
+  check('F7 : reprise → UNE SEULE restitution (total +1)', cpF7b.ok === true && cpF7b.compensated === true && bF7.resume + bF7.global - beforeF7 === 1, { cpF7b: cpF7b, bF7: bF7 });
+
+  /* F8 : compensation montant inférieur → refus, reprise → une seule */
+  const uidF8 = await freshUid('f8');
+  const P_F8 = NEWPID();
+  await ocr.reserveWithDebit(db, uidF8, P_F8, { cost: 1, page: 'resume', partsExpected: 1 });
+  await ocr.finishOcrPipeline(db, uidF8, P_F8, 'done');
+  const beforeF8 = ((await balances(uidF8)).resume + (await balances(uidF8)).global);
+  credits.refundCredits = async () => ({ refunded: 0 });
+  const cpF8 = await ocr.compensateOcrPipeline(db, uidF8, P_F8);
+  credits.refundCredits = REAL_REFUND;
+  const cpF8b = await ocr.compensateOcrPipeline(db, uidF8, P_F8);
+  const bF8 = await balances(uidF8);
+  check('F8 : compensation montant inférieur → refus PUIS reprise → une seule restitution (+1)', cpF8.ok === false && cpF8b.ok === true && cpF8b.compensated === true && bF8.resume + bF8.global - beforeF8 === 1, { cpF8: cpF8, cpF8b: cpF8b, bF8: bF8 });
+
+  /* F9 : crash APRÈS remboursement mais AVANT confirmation « compensated » → reprise SANS double */
+  const uidF9 = await freshUid('f9');
+  const P_F9 = NEWPID();
+  await ocr.reserveWithDebit(db, uidF9, P_F9, { cost: 1, page: 'resume', partsExpected: 1 });
+  await ocr.finishOcrPipeline(db, uidF9, P_F9, 'done');
+  const beforeF9 = ((await balances(uidF9)).resume + (await balances(uidF9)).global);
+  const cpF9a = await ocr.compensateOcrPipeline(db, uidF9, P_F9); /* rembourse + confirme */
+  await db.collection('ocr_pipelines').doc(P_F9).set({ compensation: { state: 'compensating', reqId: 'ocr-comp:' + P_F9, proof: 'ocr:' + P_F9, attempts: 1 } }, { merge: true }); /* simulation du crash AVANT confirmation */
+  const cpF9b = await ocr.compensateOcrPipeline(db, uidF9, P_F9); /* reprise : le journal est reconnu */
+  const bF9 = await balances(uidF9);
+  check('F9 : crash après remboursement → reprise reconnaît le journal → AUCUNE double restitution (total +1 une fois)', cpF9a.ok === true && cpF9b.ok === true && bF9.resume + bF9.global - beforeF9 === 1, { cpF9a: cpF9a, cpF9b: cpF9b, bF9: bF9 });
+
+  /* F10 : deux compensations SIMULTANÉES → une seule restitution */
+  const uidF10 = await freshUid('f10');
+  const P_F10 = NEWPID();
+  await ocr.reserveWithDebit(db, uidF10, P_F10, { cost: 1, page: 'resume', partsExpected: 1 });
+  await ocr.finishOcrPipeline(db, uidF10, P_F10, 'done');
+  const beforeF10 = ((await balances(uidF10)).resume + (await balances(uidF10)).global);
+  const cpF10 = await Promise.all([ocr.compensateOcrPipeline(db, uidF10, P_F10), ocr.compensateOcrPipeline(db, uidF10, P_F10)]);
+  const bF10 = await balances(uidF10);
+  check('F10 : deux compensations SIMULTANÉES → UN SEUL remboursement (total +1)', cpF10[0].ok === true && cpF10[1].ok === true && bF10.resume + bF10.global - beforeF10 === 1, { cp: cpF10, bF10: bF10 });
+
   /* ══════════ nettoyage ══════════ */
-  for (const u of [uidF, uidI, uidX, uidP, uidO, uidBroke, uidP2, uid3, uid5, uid6, uid7, uid8, uid9, uid10, uid11, uid13]) {
+  for (const u of [uidF, uidI, uidX, uidP, uidO, uidBroke, uidP2, uid3, uid5, uid6, uid7, uid8, uid9, uid10, uid11, uid13, uidG, uidG2, uidG3, uidCk, uidCk2, uidCk3, uidE, uidE2, uidF2, uidF3, uidF4, uidF5, uidF6, uidF7, uidF8, uidF9, uidF10]) {
     const ref = db.collection('users').doc(u);
     for (const col of await ref.listCollections()) for (const doc of await col.listDocuments()) await doc.delete();
     await ref.delete();

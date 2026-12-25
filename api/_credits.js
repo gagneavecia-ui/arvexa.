@@ -135,6 +135,18 @@ async function consumeCredits(db, uid, cost, page, opts = {}) {
   if (!isStrictNonNegInt(cost) || cost <= 0 || cost > MAX_COST) {
     return { allowed: false, mode: 'none', remaining: 0, code: 'COST_INVALID' };
   }
+  /* ✅ mission FINALE — VALIDATION STRICTE DE LA PAGE avant toute transaction :
+     · pages reconnues dans PAGE_FIELD (resume/chat/exam/flash) acceptées ;
+     · null/undefined acceptés UNIQUEMENT pour la réserve globale historique
+       (planner, anciens parcours) ;
+     · toute autre valeur (chaîne vide, page inconnue, nombre, objet) →
+       PAGE_UNKNOWN : REFUSÉE AVANT la transaction — aucun solde modifié,
+       aucun journal écrit, JAMAIS de conversion silencieuse en « global ».
+     Le contrôle est en tête de fonction : il couvre donc aussi le rejeu
+     d'un reqId (aucune lecture ni écriture avant le refus). */
+  if (page !== undefined && page !== null && !PAGES.has(page)) {
+    return { allowed: false, mode: 'none', remaining: 0, code: 'PAGE_UNKNOWN' };
+  }
   const userRef = db.collection('users').doc(uid);
   const ledgerBase = (opts && opts.reqId) ? String(opts.reqId).slice(0, 200) : null;
   return db.runTransaction(async (transaction) => {
@@ -261,12 +273,24 @@ async function consumeCredits(db, uid, cost, page, opts = {}) {
 }
 
 // ─── Crédit d'un achat (utilisé par le webhook SasPay / verifier-paiement) ───
-// addCredits(db, uid, { credits, validityDays, page }) → { credits, expiryMs }
-// page ∈ 'resume' | 'chat' | 'exam' → crédite la réserve DÉDIÉE (aiCreditsResume/
-// Chat/Exam). Sans page → réserve globale héritée (compatibilité anciens packs).
+// addCredits(db, uid, { credits, validityDays, page, grantId }) → { credits, expiryMs }
+// page ∈ 'resume' | 'chat' | 'exam' | 'flash' → crédite la réserve DÉDIÉE
+// (aiCreditsResume/Chat/Exam/Flash). Sans page → réserve globale héritée
+// (compatibilité anciens packs).
 // Expiration cumulée : si un pack actif existe déjà, la nouvelle validité
 // s'ajoute à la fin du pack courant (jamais de perte d'argent pour l'élève).
-async function addCredits(db, uid, { credits, validityDays, page } = {}) {
+// ✅ mission FINALE — IDEMPOTENCE TRANSACTIONNELLE (anti double-crédit) :
+// grantId (facultatif) identifie l'ATTRIBUTION — pour les activations d'achat,
+// activateCheckoutInner transmet OBLIGATOIREMENT grantId = pendingRef.id. Si
+// un checkout est crédité puis interrompu AVANT l'historique/le statut, la
+// reprise du même checkout retrouve le journal « grant:<grantId » créé dans
+// la MÊME transaction que le solde → déjà accordé, AUCUN crédit supplémentaire.
+// Le journal est validé PAR SON CONTENU (type, grantId, uid propriétaire,
+// montant, durée, page, expiryMs) : toute divergence → REFUS explicite
+// (GRANT_PROOF_MISMATCH) + anomalie journalisée, preuve existante JAMAIS
+// remplacée ni écrasée. Une nouvelle commande (autre pendingRef.id) reçoit
+// ses propres crédits normalement.
+async function addCredits(db, uid, { credits, validityDays, page, grantId } = {}) {
   /* ✅ mission audit — VALIDATION STRICTE, aucune conversion silencieuse :
      · credits : entier fini strictement positif ≤ MAX_CREDITS_ADD — négatif,
        nul, décimal, non numérique, non fini → CREDITS_INVALID (JAMAIS
@@ -284,16 +308,69 @@ async function addCredits(db, uid, { credits, validityDays, page } = {}) {
   if (!isStrictNonNegInt(validityDays) || validityDays <= 0 || validityDays > MAX_VALIDITY_DAYS) {
     return { refused: true, code: 'VALIDITY_INVALID' };
   }
-  if (page && !PAGES.has(String(page))) {
+  /* ✅ mission FINALE — VALIDATION STRICTE DE LA PAGE (même règle que
+     consumeCredits/refundCredits) : undefined/null → réserve globale héritée
+     (compatibilité anciens packs) ; pages reconnues (PAGES) acceptées ;
+     toute autre valeur (chaîne vide, page inconnue, nombre, objet) →
+     PAGE_UNKNOWN, REFUS avant toute transaction — un pack dédié n'est JAMAIS
+     converti silencieusement vers la réserve globale. */
+  if (page !== undefined && page !== null && !PAGES.has(page)) {
     return { refused: true, code: 'PAGE_UNKNOWN' };
+  }
+  /* ✅ mission FINALE — grantId : identifiant d'attribution. Chaîne vide,
+     objet ou autre valeur non convertible en identifiant significatif →
+     REFUS (un identifiant vide n'est pas une clé d'idempotence valide).
+     undefined/null → pas d'idempotence (appelants historiques inchangés). */
+  const grantKey = (grantId === undefined || grantId === null) ? null : String(grantId).slice(0, 200);
+  if (grantKey !== null && grantKey === '') {
+    return { refused: true, code: 'GRANT_ID_INVALID' };
   }
   const amount = credits;
   const days = validityDays;
   const pageField = page && PAGE_FIELD[page] ? PAGE_FIELD[page] : null;
   const userRef = db.collection('users').doc(uid);
   return db.runTransaction(async (transaction) => {
+    /* ✅ règles Firestore : TOUTES les lectures (profil + journal d'attribution)
+       précèdent TOUTE écriture (solde + journal). */
     const snap = await transaction.get(userRef);
     const data = snap.exists ? snap.data() : {};
+    /* ── IDEMPOTENCE : le journal d'attribution « grant:<grantId » existe ? ──
+       Il a été créé dans la MÊME transaction que la modification du solde :
+       sa présence prouve que le crédit a DÉJÀ été accordé pour cette
+       attribution — même si le checkout a été interrompu juste après. */
+    if (grantKey !== null) {
+      const gSnap = await transaction.get(userRef.collection('credit_ledger').doc('grant:' + grantKey));
+      if (gSnap.exists) {
+        const g = gSnap.data() || {};
+        /* journal validé PAR SON CONTENU — toute divergence → REFUS */
+        const coherent = g.type === 'grant'
+          && g.grantId === grantKey
+          && g.uid === uid
+          && isStrictNonNegInt(g.credits) && g.credits === amount
+          && isStrictNonNegInt(g.validityDays) && g.validityDays === days
+          && g.page === (page || 'global')
+          && isStrictNonNegInt(g.expiryMs) && g.expiryMs > 0;
+        if (!coherent) {
+          /* journal malformé OU même identifiant réutilisé pour une demande
+             différente (montant/durée/page/propriétaire) → REFUS explicite +
+             anomalie journalisée : AUCUNE modification de solde, la preuve
+             existante n'est JAMAIS remplacée ni écrasée. */
+          try { console.error('[CREDITS] Anomalie idempotence grant:' + grantKey + ' (uid ' + uid + ') : journal incohérent avec la demande'); } catch (_) {}
+          transaction.set(userRef.collection('credit_ledger').doc('grant_anomaly:' + grantKey), {
+            type: 'grant_anomaly', grantId: grantKey, uid: uid,
+            expected: { credits: amount, validityDays: days, page: page || 'global' },
+            found: { credits: g.credits === undefined ? null : g.credits, validityDays: g.validityDays === undefined ? null : g.validityDays, page: g.page === undefined ? null : g.page, uid: g.uid === undefined ? null : g.uid, expiryMs: g.expiryMs === undefined ? null : g.expiryMs },
+            at: new Date()
+          }, { merge: true });
+          return { refused: true, code: 'GRANT_PROOF_MISMATCH' };
+        }
+        /* journal COHÉRENT → crédit DÉJÀ ACCORDÉ : AUCUNE écriture (solde,
+           expiration et journaux inchangés) — le résultat d'origine est
+           rejoué avec le solde courant et l'expiration journalisée. */
+        const curGranted = pageField ? Math.max(0, Number(data?.[pageField] || 0)) : Math.max(0, Number(data?.aiCredits || 0));
+        return { alreadyGranted: true, credits: curGranted, pageCredits: pageField ? curGranted : undefined, expiryMs: g.expiryMs, grantId: grantKey };
+      }
+    }
     let expiryMs = 0;
     if (data?.creditsExpiry?.toDate) expiryMs = data.creditsExpiry.toDate().getTime();
     else if (data?.creditsExpiry?.seconds) expiryMs = data.creditsExpiry.seconds * 1000;
@@ -307,6 +384,15 @@ async function addCredits(db, uid, { credits, validityDays, page } = {}) {
         creditsExpiry: newExpiry,
         creditsUpdatedAt: new Date()
       });
+      /* ✅ journal d'attribution DANS LA MÊME transaction que le solde :
+         aucun crédit sans preuve, aucune preuve sans crédit (atomique). */
+      if (grantKey !== null) {
+        transaction.set(userRef.collection('credit_ledger').doc('grant:' + grantKey), {
+          type: 'grant', grantId: grantKey, uid: uid, credits: amount,
+          validityDays: days, page: page || 'global',
+          expiryMs: newExpiry.getTime(), at: new Date()
+        });
+      }
       return { credits: current + amount, pageCredits: current + amount, expiryMs: newExpiry.getTime() };
     }
     const current = Math.max(0, Number(data?.aiCredits || 0));
@@ -315,6 +401,13 @@ async function addCredits(db, uid, { credits, validityDays, page } = {}) {
       creditsExpiry: newExpiry,
       creditsUpdatedAt: new Date()
     });
+    if (grantKey !== null) {
+      transaction.set(userRef.collection('credit_ledger').doc('grant:' + grantKey), {
+        type: 'grant', grantId: grantKey, uid: uid, credits: amount,
+        validityDays: days, page: 'global',
+        expiryMs: newExpiry.getTime(), at: new Date()
+      });
+    }
     return { credits: current + amount, expiryMs: newExpiry.getTime() };
   });
 }
@@ -367,6 +460,17 @@ async function refundCredits(db, uid, amount, page, opts = {}) {
   }
   if (!isStrictNonNegInt(amount) || amount <= 0) {
     return { refunded: 0, refused: true, code: 'AMOUNT_INVALID', update: null };
+  }
+  /* ✅ mission FINALE — VALIDATION STRICTE DE LA PAGE (même règle que
+     consumeCredits) : page dédiée reconnue (PAGES) ou null/undefined pour la
+     réserve globale HISTORIQUE (la preuve doit alors être réellement globale,
+     contrôle de poche plus bas) ; toute autre valeur (chaîne vide, page
+     inconnue, nombre, objet) → PAGE_UNKNOWN, REFUS avant toute transaction :
+     une page dédiée ne devient JAMAIS globale, aucun solde modifié, aucun
+     journal écrit ; les remboursements historiques réellement globaux
+     (preuve cohérente) restent valides. */
+  if (page !== undefined && page !== null && !PAGES.has(page)) {
+    return { refunded: 0, refused: true, code: 'PAGE_UNKNOWN', update: null };
   }
   const n = amount;
   const userRef = db.collection('users').doc(uid);

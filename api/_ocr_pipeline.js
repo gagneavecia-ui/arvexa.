@@ -67,6 +67,22 @@ function validDebitJournal(cd) {
   return true;
 }
 
+/* ✅ mission FINALE — PREUVE DE REMBOURSEMENT VALIDE : journal « refund »
+   STRICTEMENT conforme au débit prouvé (cd) — type exactement « refund »,
+   preuve liée au journal « consume:<id » attendu, montant ÉGAL au coût du
+   débit, répartition des poches IDENTIQUE (entiers finis stricts). Un objet
+   non vide ne prouve JAMAIS qu'un remboursement a eu lieu ; un journal
+   absent, malformé ou incohérent n'est pas une confirmation financière. */
+function validRefundJournalAgainstProof(rd, cd, consumeReqId) {
+  if (!rd || !cd || !validDebitJournal(cd)) return false;
+  if (rd.type !== 'refund') return false;
+  if (String(rd.proof || '') !== 'consume:' + consumeReqId) return false;
+  if (!isStrictNonNegInt(rd.amount) || rd.amount !== cd.cost) return false;
+  if (!isStrictNonNegInt(rd.fromPage) || !isStrictNonNegInt(rd.fromGlobal)) return false;
+  if (rd.fromPage !== cd.fromPage || rd.fromGlobal !== cd.fromGlobal) return false;
+  return true;
+}
+
 function pipelineRef(db, pipelineId) {
   return db.collection('ocr_pipelines').doc(String(pipelineId));
 }
@@ -100,8 +116,24 @@ async function reserveWithDebit(db, uid, pipelineId, opts = {}) {
      silencieusement comme une réserve globale. */
   const cost = opts.cost;
   if (!isStrictNonNegInt(cost) || cost <= 0 || cost > MAX_COST) return { ok: false, code: 'COST_INVALID' };
-  const page = (opts.page && typeof opts.page === 'string') ? opts.page : 'resume';
-  if (page !== 'global' && !PAGES.has(page)) return { ok: false, code: 'PAGE_UNKNOWN' };
+  /* ✅ mission FINALE — VALIDATION STRICTE DE LA PAGE :
+     · propriété « page » ABSENTE → défaut documenté « resume » ;
+     · présente et valide ('resume'|'chat'|'exam'|'flash', ou 'global' —
+       réserve globale héritée, autorisée par le contrat documenté de cette
+       fonction) → acceptée ;
+     · null explicite, chaîne vide, nombre, objet ou page inconnue →
+       PAGE_UNKNOWN : REFUS avant toute transaction — aucun débit, aucun
+       pipeline, aucun journal créé ; JAMAIS de conversion silencieuse en
+       « resume » ni en global. Appelant réel vérifié (api/arv.js) : passe
+       toujours 'chat' ou 'resume' → non affecté. */
+  let page;
+  if (opts.page === undefined) {
+    page = 'resume';
+  } else if (typeof opts.page === 'string' && (opts.page === 'global' || PAGES.has(opts.page))) {
+    page = opts.page;
+  } else {
+    return { ok: false, code: 'PAGE_UNKNOWN' };
+  }
   const partsExpected = Math.max(1, Math.min(50, Math.floor(Number(opts.partsExpected) || 1)));
   const uidStr = String(uid);
   const userRef = db.collection('users').doc(uidStr);
@@ -327,9 +359,11 @@ async function finishOcrPipeline(db, uid, pipelineId, outcome) {
      même appelé plusieurs fois (concurrents, reprise après panne) */
   const { refundCredits } = require('./_credits');
   let refundRes = null;
+  let proof = null;      /* preuve de débit relue — utilisée aussi par la confirmation stricte */
+  let proofCost = 0;     /* coût prouvé — portée étendue (mission FINALE : comparé au montant remboursé) */
   try {
     const proofSnap = await consumeLedgerRef(db, uidStr, pipelineId).get();
-    const proof = proofSnap.exists ? (proofSnap.data() || {}) : null;
+    proof = proofSnap.exists ? (proofSnap.data() || {}) : null;
     /* ✅ mission audit — preuve RELUE et STRICTE avant tout remboursement
        (validDebitJournal : coût, poches, somme exacte, page) — jamais sur
        une preuve incomplète. */
@@ -338,7 +372,7 @@ async function finishOcrPipeline(db, uid, pipelineId, outcome) {
       await ref.update({ status: 'failed', failedReason: 'no_proof_of_debit', updatedAt: new Date() }).catch(() => {});
       return { ok: false, code: 'NO_PROOF_OF_DEBIT', status: 'failed' };
     }
-    const proofCost = proof.cost;
+    proofCost = proof.cost;
     const proofPage = String(proof.page || 'global');
     refundRes = await refundCredits(db, uidStr, proofCost, proofPage === 'global' ? null : proofPage, {
       reqId: 'ocr:' + String(pipelineId),
@@ -351,17 +385,56 @@ async function finishOcrPipeline(db, uid, pipelineId, outcome) {
     await logOcrAnomaly(db, uidStr, pipelineId, 'refund_error:' + refundErr.message);
     return { ok: false, code: 'REFUND_FAILED', status: 'refunding', error: refundErr.message };
   }
-  /* ✅ mission audit — « refunded » n'est JAMAIS confirmé sans résultat de
-     remboursement prouvé (refus OU résultat manquant → « failed », reprise
-     possible via le verrou « refunding » resté posé). */
-  if (!refundRes || (refundRes.refused && !refundRes.alreadyRefunded)) {
+  /* ✅ mission FINALE — CONFIRMATION FINANCIÈRE STRICTE avant l'état
+     « refunded » (un objet non vide ne prouve PAS un remboursement) :
+     · Cas 1 (nouveau remboursement) : résultat non refusé ET montant
+       effectivement remboursé ÉGAL à proofCost ET journal
+       « refund:ocr:<id » relu puis validé contre la preuve de débit
+       (type, proof, amount, poches identiques) ;
+     · Cas 2 (remboursement déjà effectué) : alreadyRefunded === true ET
+       journal refund EXISTANT et cohérent avec le débit initial.
+     Refusés : null, undefined, {}, montant absent/incorrect, résultat
+     refusé, journal absent ou incohérent → l'état « refunded » n'est JAMAIS
+     posé : anomalie journalisée et verrou « refunding » PRÉSERVÉ (reprise
+     sûre par un appel suivant) ; seul un refus explicite et déterministe de
+     refundCredits (code stable) conduit à « failed » comme auparavant. Les
+     états récupérables, les verrous et la reprise après panne sont
+     préservés. */
+  const consumeReqIdFin = 'ocr:' + String(pipelineId);
+  const refundReqIdFin = 'refund:' + consumeReqIdFin;
+  let refundProofOk = false;
+  try {
+    const rjSnap = await db.collection('users').doc(uidStr).collection('credit_ledger').doc(refundReqIdFin).get();
+    const rd = (rjSnap && rjSnap.exists) ? (rjSnap.data() || {}) : null;
+    refundProofOk = Boolean(rd && validRefundJournalAgainstProof(rd, proof, consumeReqIdFin));
+  } catch (rjErr) { refundProofOk = false; }
+  if (!refundRes) {
+    /* résultat MANQUANT : jamais de confirmation « refunded » sans preuve ;
+       verrou conservé → reprise possible. */
+    await logOcrAnomaly(db, uidStr, pipelineId, 'refund_result_missing');
+    return { ok: false, code: 'REFUND_RESULT_MISSING', status: 'refunding' };
+  }
+  if (refundRes.refused && !refundRes.alreadyRefunded) {
+    /* refus DÉTERMINISTE de refundCredits (même preuve → même refus) :
+       « failed » + anomalie, aucun solde modifié. */
     await logOcrAnomaly(db, uidStr, pipelineId, 'refund_refused:' + ((refundRes && refundRes.code) || 'no_result'));
     await ref.update({ status: 'failed', failedReason: 'refund_refused:' + ((refundRes && refundRes.code) || 'no_result'), updatedAt: new Date() }).catch(() => {});
     return { ok: false, code: (refundRes && refundRes.code) || 'REFUND_FAILED', status: 'failed' };
   }
-  /* confirmation finale du verrou */
-  await ref.update({ status: 'refunded', refundedAt: new Date(), updatedAt: new Date() }).catch(() => {});
-  return { ok: true, status: 'refunded', action: 'refund' };
+  const amountOk = refundRes.alreadyRefunded
+    ? true /* Cas 2 : le montant est prouvé par le JOURNAL, validé ci-dessous */
+    : (isStrictNonNegInt(refundRes.refunded) && refundRes.refunded === proofCost);
+  if (amountOk && refundProofOk) {
+    /* confirmation finale du verrou — preuve financière complète */
+    await ref.update({ status: 'refunded', refundedAt: new Date(), updatedAt: new Date() }).catch(() => {});
+    return { ok: true, status: 'refunded', action: 'refund' };
+  }
+  /* résultat insuffisant (montant absent/incorrect, journal absent ou
+     incohérent) : JAMAIS d'état « refunded » — anomalie + verrou « refunding »
+     préservé pour reprise. */
+  const codeIns = refundRes.alreadyRefunded || amountOk ? 'REFUND_PROOF_INVALID' : 'REFUND_AMOUNT_MISMATCH';
+  await logOcrAnomaly(db, uidStr, pipelineId, 'refund_confirmation_insufficient:' + codeIns);
+  return { ok: false, code: codeIns, status: 'refunding' };
 }
 
 /* ── COMPENSATION DE COMPLÉTION (progress.js) — machine à états récupérable ──
@@ -523,10 +596,45 @@ async function compensateOcrPipeline(db, uid, pipelineId) {
     await logOcrAnomaly(db, uidStr, pipelineId, 'compensation_refused:' + (r.code || '?'));
     return { ok: false, code: r.code || 'COMPENSATION_REFUSED' };
   }
-  if (r && r.alreadyRefunded) {
+  /* ✅ mission FINALE — CONFIRMATION FINANCIÈRE STRICTE avant l'état
+     « compensated » (un objet non vide ne prouve PAS un remboursement) :
+     · Cas 1 (nouveau remboursement) : montant effectivement remboursé ÉGAL
+       au coût prouvé (dec.cost) ET journal « refund:ocr-comp:<id> » relu puis
+       validé contre le débit initial (type, proof, amount, poches) ;
+     · Cas 2 (remboursement déjà effectué) : alreadyRefunded === true ET
+       journal existant et cohérent.
+     Refusés : {}, montant absent/incorrect, résultat refusé, journal absent
+     ou incohérent → PAS d'état « compensated » : état « failed » RÉCUPÉRABLE
+     + anomalie (la reprise reconnaîtra le journal si le remboursement est
+     réellement effectif) — jamais de faux succès. */
+  let journalOkComp = false;
+  try {
+    const cdSnap2 = await consumeLedgerRef(db, uidStr, pipelineId).get();
+    const cdNow = cdSnap2.exists ? (cdSnap2.data() || {}) : null;
+    const rjSnap2 = await db.collection('users').doc(uidStr).collection('credit_ledger').doc('refund:' + refundReqId).get();
+    const rdNow = (rjSnap2 && rjSnap2.exists) ? (rjSnap2.data() || {}) : null;
+    journalOkComp = Boolean(rdNow && validRefundJournalAgainstProof(rdNow, cdNow, consumeReqId));
+  } catch (jErr) { journalOkComp = false; }
+  if (r.alreadyRefunded) {
+    if (!journalOkComp) {
+      await markCompensationFailed(db, ref, 'compensation_proof_invalid');
+      await logOcrAnomaly(db, uidStr, pipelineId, 'compensation_proof_invalid:journal');
+      return { ok: false, code: 'COMPENSATION_PROOF_INVALID' };
+    }
     /* reprise : le journal « refund:ocr-comp:<id> » prouve un remboursement
        antérieur — reconnaissance SANS double restitution */
     recovered = true;
+  } else {
+    if (!isStrictNonNegInt(r.refunded) || r.refunded !== dec.cost) {
+      await markCompensationFailed(db, ref, 'refund_amount_mismatch');
+      await logOcrAnomaly(db, uidStr, pipelineId, 'compensation_refund_amount_mismatch:' + String(r.refunded));
+      return { ok: false, code: 'REFUND_AMOUNT_MISMATCH' };
+    }
+    if (!journalOkComp) {
+      await markCompensationFailed(db, ref, 'compensation_proof_invalid');
+      await logOcrAnomaly(db, uidStr, pipelineId, 'compensation_proof_invalid:journal');
+      return { ok: false, code: 'COMPENSATION_PROOF_INVALID' };
+    }
   }
 
   /* 3) confirmation « compensated » UNIQUEMENT après remboursement confirmé */
@@ -590,4 +698,4 @@ async function getOcrPipeline(db, uid, pipelineId) {
   }
 }
 
-module.exports = { isValidPipelineId, reserveWithDebit, markOcrPipeline, finishOcrPipeline, compensateOcrPipeline, getOcrPipeline };
+module.exports = { isValidPipelineId, validDebitJournal, validRefundJournalAgainstProof, reserveWithDebit, markOcrPipeline, finishOcrPipeline, compensateOcrPipeline, getOcrPipeline };

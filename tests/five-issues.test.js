@@ -225,6 +225,18 @@ section('C3 — Crédits IA : ledger, idempotence, remboursement exact par poche
     const r2 = await credits.refundCredits(env.db, env.uid, 1, 'resume', { reqId: 'req-3', fromPage: res.fromPage, fromGlobal: res.fromGlobal });
     ok('C3.3 : second remboursement du MÊME reqId refusé (alreadyRefunded)', r2.alreadyRefunded === true && r2.refunded === 0);
     ok('C3.3 : solde inchangé après la tentative double (un seul remboursement effectif)', env.user.aiCreditsResume === A && env.user.aiCredits === R);
+
+  /* ✅ mission 6 (C5) — IDEMPOTENCE DU DÉBIT : répétition du MÊME reqId */
+  {
+    const envD = fakeDB({ aiCreditsResume: A, aiCredits: R });
+    const c1 = await credits.consumeCredits(envD.db, envD.uid, 2, 'resume', { reqId: 'r-debit-1', reason: 'test' });
+    const balAfter1 = { resume: envD.user.aiCreditsResume, global: envD.user.aiCredits };
+    const c2 = await credits.consumeCredits(envD.db, envD.uid, 2, 'resume', { reqId: 'r-debit-1', reason: 'test' });
+    ok('C5 : un même reqId n\'est débité qu\'UNE fois (replay, soldes inchangés)', c1.allowed && balAfter1.resume === 1 && balAfter1.global === 5 && c2.allowed === true && c2.alreadyConsumed === true && envD.user.aiCreditsResume === 1 && envD.user.aiCredits === 5);
+    ok('C5 : le replay restitue les poches d\'origine (fromPage/fromGlobal + reqId + cost)', c2.fromPage === 2 && c2.fromGlobal === 0 && c2.reqId === 'r-debit-1' && c2.cost === 2);
+    const c3 = await credits.consumeCredits(envD.db, envD.uid, 1, 'resume', { reqId: 'r-debit-2' });
+    ok('C5 : un reqId DIFFÉRENT débite normalement (pas de blocage)', c3.allowed && c3.alreadyConsumed !== true && envD.user.aiCreditsResume === 0);
+  }
   }
 
   // 4) catégories indépendantes + global hérité en secours

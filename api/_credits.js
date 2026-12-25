@@ -122,6 +122,38 @@ async function consumeCredits(db, uid, cost, page, opts = {}) {
     if (isPremiumUser(data)) {
       return { allowed: true, mode: 'premium', remaining: null };
     }
+
+    // ✅ mission 6 (C5) — IDEMPOTENCE DU DÉBIT : un « reqId » n'est débité
+    // qu'UNE seule fois. La transaction lit d'abord le journal du débit :
+    // s'il existe déjà (retry client, reprise réseau, double branche), AUCUN
+    // décrément n'a lieu — le résultat d'origine est rejoué (alreadyConsumed)
+    // et les soldes ne bougent pas. Atomique : la création du journal et les
+    // décréments sont dans la MÊME transaction Firestore (deux appels
+    // concurrents avec le même reqId sont sérialisés par Firestore).
+    if (ledgerBase) {
+      const prevConsume = await transaction.get(userRef.collection('credit_ledger').doc('consume:' + ledgerBase));
+      if (prevConsume && prevConsume.exists) {
+        const pc = prevConsume.data() || {};
+        const replFromPage = Math.max(0, Number(pc.fromPage) || 0);
+        const replFromGlobal = Math.max(0, Number(pc.fromGlobal) || 0);
+        const curGlobal = Math.max(0, Number(data?.aiCredits || 0));
+        const pageFieldRepl = (pc.page && PAGE_FIELD[pc.page]) ? PAGE_FIELD[pc.page] : null;
+        const curPage = pageFieldRepl ? Math.max(0, Number(data?.[pageFieldRepl] || 0)) : 0;
+        return {
+          allowed: true,
+          alreadyConsumed: true,
+          mode: replFromPage > 0 ? 'page' : 'credits',
+          remaining: curPage + curGlobal,
+          remainingPage: curPage,
+          remainingGlobal: curGlobal,
+          fromPage: replFromPage,
+          fromGlobal: replFromGlobal,
+          cost: Math.max(0, Number(pc.cost) || 0),
+          reqId: ledgerBase,
+          reason: String(pc.reason || '')
+        };
+      }
+    }
     let expiryMs = 0;
     if (data?.creditsExpiry?.toDate) expiryMs = data.creditsExpiry.toDate().getTime();
     else if (data?.creditsExpiry?.seconds) expiryMs = data.creditsExpiry.seconds * 1000;

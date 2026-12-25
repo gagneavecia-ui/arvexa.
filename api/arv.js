@@ -805,28 +805,29 @@ module.exports = async function handler(request, response) {
     }
     const kitTask = request.body && request.body.task ? String(request.body.task) : 'chat';
     const kitPage = kitTask === 'chat' ? 'chat' : 'resume'; // OCR image/document → réserve « resume »
-    /* ✅ mission 6 (C3/C4) — GESTION SERVEUR DES PIPELINES OCR : le client
-       fournit un identifiant ; le SERVEUR seul crée la réservation (uid
-       propriétaire vérifié), avance les statuts et décide des remboursements.
-       Un PDF de N pages = N lots qui partagent le MÊME pipelineId et le MÊME
-       débit (reqId « ocr:{id} » idempotent) — une seule facturation par
-       demande, même en plusieurs lots techniques. Le champ client
-       « pipelineOcrBilled » n'existe plus côté serveur : l'état réel du
-       pipeline est la seule preuve. */
+    /* ✅ MISSION SÉCURITÉ FINANCIÈRE — PIPELINE OCR : l'identifiant est
+       fourni par le client MAIS la réservation et le DÉBIT sont UNE SEULE
+       transaction serveur (reserveWithDebit) : un pipeline facturable
+       n'existe QUE si le débit est confirmé dans la même transaction (ou en
+       Premium, sans débit ni remboursement possible). Ordre correct :
+       authentification (faite plus haut) → validation de l'identifiant →
+       propriété/ouverture du pipeline → Premium/solde → débit + réservation
+       atomiques → IA → traçage du lot réel → remboursement selon le ledger
+       serveur uniquement. Aucun indicateur du navigateur n'est cru
+       (« pipelineOcrBilled » n'existe pas côté serveur). Un PDF de N pages =
+       N lots partageant le MÊME pipelineId et le MÊME débit (journal
+       « consume:ocr:{id} », déjà présent → replay sans nouveau décrément). */
     const ocrPipelines = require('./_ocr_pipeline');
     const kitPipelineId = String((request.body && request.body.pipelineId) || '');
     const useOcrPipeline = ocrPipelines.isValidPipelineId(kitPipelineId);
 
-    /* Signal de fin de pipeline (aucun coût, aucune IA) : la décision de
-       statut et de remboursement reste SERVEUR — l'état RÉEL du pipeline
-       (lots servis/échoués constatés à chaque appel) conditionne tout. */
+    /* Signal de fin de pipeline (aucun coût, aucune IA) : la machine à états
+       du SERVEUR décide — statut réel du pipeline et preuve de débit au
+       journal, jamais l'indicateur du navigateur. */
     if (kitTask === 'ocr-state') {
       if (!useOcrPipeline) return jsonError(response, 400, 'Identifiant de pipeline invalide.', 'PIPELINE_INVALID');
       const outcome = String((request.body && request.body.outcome) || '') === 'done' ? 'done' : 'abandoned';
-      const fin = await ocrPipelines.finishOcrPipeline(
-        getAdminServices().db, kitUser.uid, kitPipelineId, outcome,
-        kitPage === 'chat' ? COSTS.chat : COSTS.resume, kitPage
-      );
+      const fin = await ocrPipelines.finishOcrPipeline(getAdminServices().db, kitUser.uid, kitPipelineId, outcome);
       if (!fin.ok) return jsonError(response, 409, 'Pipeline OCR non traitable.', fin.code || 'PIPELINE_ERROR');
       return response.status(200).json({ ok: true, task: 'ocr-state', pipeline: kitPipelineId, status: fin.status });
     }
@@ -834,22 +835,51 @@ module.exports = async function handler(request, response) {
     let kitCredit;
     try {
       if (useOcrPipeline) {
-        /* Réservation serveur (uid propriétaire) : un pipeline fermé
-           (refunded/abandoned) ou appartenant à un autre compte → 409. */
-        const reserve = await ocrPipelines.reserveOcrPipeline(getAdminServices().db, kitUser.uid, kitPipelineId, (request.body && request.body.partsExpected) || 1);
-        if (!reserve.ok) {
-          return jsonError(response, 409, 'Pipeline OCR non réutilisable — relance une nouvelle extraction.', reserve.code || 'PIPELINE_ERROR');
+        /* ✅ débit + réservation atomiques : NO_CREDITS → AUCUN pipeline
+           facturable créé (429) ; propriété d'un autre compte ou pipeline
+           fermé → 409. Le doc pipeline enregistre uid, identifiant, coût,
+           page, mode de facturation, statut du débit et les informations de
+           reprise (billedReqId, fromPage/fromGlobal). */
+        const reserved = await ocrPipelines.reserveWithDebit(
+          getAdminServices().db,
+          kitUser.uid,
+          kitPipelineId,
+          {
+            cost: kitPage === 'chat' ? COSTS.chat : COSTS.resume,
+            page: kitPage,
+            partsExpected: (request.body && request.body.partsExpected) || 1
+          }
+        );
+        if (!reserved.ok) {
+          if (reserved.code === 'NO_CREDITS') {
+            return response.status(429).json({
+              success: false,
+              error: 'Plus de requêtes Chat ARV. Recharge tes crédits ⚡ dans la Marketplace ou passe Premium.',
+              code: 'ARV_LIMIT_REACHED',
+              creditsRemaining: reserved.remaining || 0
+            });
+          }
+          return jsonError(response, 409, 'Pipeline OCR non réutilisable — relance une nouvelle extraction.', reserved.code || 'PIPELINE_ERROR');
         }
+        kitCredit = {
+          allowed: true,
+          mode: reserved.billing.mode === 'premium' ? 'premium' : 'credits',
+          reqId: reserved.billing.reqId,
+          fromPage: reserved.billing.fromPage,
+          fromGlobal: reserved.billing.fromGlobal,
+          remaining: null,
+          pipeline: kitPipelineId,
+          billingMode: reserved.billing.mode
+        };
+      } else {
+        kitCredit = await consumeCredits(
+          getAdminServices().db,
+          kitUser.uid,
+          kitPage === 'chat' ? COSTS.chat : COSTS.resume,
+          kitPage,
+          { reqId: 'kit:' + kitUser.uid.slice(0, 8) + ':' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8), reason: 'kit_' + kitPage }
+        );
       }
-      kitCredit = await consumeCredits(
-        getAdminServices().db,
-        kitUser.uid,
-        kitPage === 'chat' ? COSTS.chat : COSTS.resume,
-        kitPage,
-        useOcrPipeline
-          ? { reqId: 'ocr:' + kitPipelineId, reason: 'ocr_pipeline' }
-          : { reqId: 'kit:' + kitUser.uid.slice(0, 8) + ':' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8), reason: 'kit_' + kitPage }
-      );
     } catch (creditError) {
       console.error('ARV kit credits error:', creditError.message);
       return jsonError(response, 503, 'Vérification des crédits temporairement indisponible.');

@@ -269,14 +269,25 @@ export async function requireAuth({
     if (resolved) return;
     if (auth.currentUser) { finish(auth.currentUser); return; }
 
-    // ✅ v8.42 — session + données en cache : JAMAIS de redirection sèche ni
-    // d'écran figé. On débloque les rendus (onStale → la page affiche son
-    // contenu en cache) et on continue d'essayer en tâche de fond : le
-    // réseau peut revenir à tout moment et la session s'installera.
+    /* ✅ mission — LA SESSION EN CACHE NE PROUVE PAS L'IDENTITÉ : onStale()
+       ne peut débloquer un rendu avec des données personnelles que si
+       Firebase a confirmé un UID pour CE chargement (ArvexaUserStore.uid(),
+       établi par confirmUid depuis un événement onAuthStateChanged réel).
+       Sans confirmation : AUCUN déblocage de données du compte — le sondage
+       continue en tâche de fond (un utilisateur réellement connecté sera
+       confirmé puis peint ; une session réellement morte finit par
+       finish(null) via le flux normal — jamais d'écran figé, jamais de
+       données personnelles non confirmées). */
+    const confirmedUid = (() => {
+      try {
+        if (window.ArvexaUserStore && typeof window.ArvexaUserStore.uid === "function") return window.ArvexaUserStore.uid();
+      } catch (eConfirm) {}
+      return null;
+    })();
     const hasSession = localStorage.getItem("arvexa_session");
     const hasUserData = localStorage.getItem("arvexa_user_data");
     if (hasSession && hasUserData) {
-      if (typeof onStale === "function") { try { onStale(); } catch (e) {} }
+      if (confirmedUid && typeof onStale === "function") { try { onStale(); } catch (e) {} }
       repollTimer = setInterval(() => {
         if (resolved) { clearInterval(repollTimer); repollTimer = null; return; }
         if (auth.currentUser) {

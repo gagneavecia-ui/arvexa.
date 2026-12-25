@@ -274,11 +274,17 @@ section('C3 — Crédits IA : ledger, idempotence, remboursement exact par poche
     ok('C3.5 : Premium → illimité, soldes INTACTS', res.allowed && res.mode === 'premium' && env.user.aiCreditsResume === A && env.user.aiCredits === R);
   }
 
-  // 6) remboursement historique (sans split) : tout dans la poche page
+  // 6) ✅ mission sécurité financière — remboursement SANS preuve : REFUSÉ
   {
     const env = fakeDB({ aiCreditsResume: A - 1, aiCredits: R });
-    await credits.refundCredits(env.db, env.uid, 1, 'resume', { reason: 'legacy_path' });
-    ok('C3.6 : remboursement sans scission connue → poche page (comportement conservé)', env.user.aiCreditsResume === A && env.user.aiCredits === R);
+    const rLegacy = await credits.refundCredits(env.db, env.uid, 1, 'resume', { reason: 'legacy_path' });
+    ok('C3.6 : remboursement SANS reqId → REFUSÉ (aucun crédit créé sans preuve de débit)', rLegacy.refused === true && rLegacy.code === 'REQID_REQUIRED' && env.user.aiCreditsResume === A - 1 && env.user.aiCredits === R);
+    const rNoProof = await credits.refundCredits(env.db, env.uid, 1, 'resume', { reqId: 'req-sans-debit', reason: 'no_proof' });
+    ok('C3.6 : remboursement avec reqId INCONNU (aucun consume au journal) → REFUSÉ', rNoProof.refused === true && rNoProof.code === 'NO_PROOF_OF_DEBIT' && env.user.aiCreditsResume === A - 1);
+    const envOver = fakeDB({ aiCreditsResume: 2, aiCredits: 0 });
+    await credits.consumeCredits(envOver.db, envOver.uid, 1, 'resume', { reqId: 'req-over' });
+    const rOver = await credits.refundCredits(envOver.db, envOver.uid, 5, 'resume', { reqId: 'req-over' });
+    ok('C3.6 : remboursement supérieur au débit (demandé 5, débité 1) → REFUSÉ', rOver.refused === true && rOver.code === 'AMOUNT_EXCEEDS_DEBIT' && envOver.user.aiCreditsResume === 1);
   }
 
   // 7) callers : traçabilité exigée, plus de remboursement silencieux

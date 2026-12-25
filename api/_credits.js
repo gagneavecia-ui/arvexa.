@@ -251,58 +251,80 @@ async function addCredits(db, uid, { credits, validityDays, page } = {}) {
   });
 }
 
-// ─── Remboursement (fallback local après débit) ───
-// refundCredits(db, uid, amount, page, opts) → rembourse dans les poches qui
-// ont RÉELLEMENT été débitées : si l'appelant connaît la scission réelle
-// (opts.fromPage / opts.fromGlobal — exposés par consumeCredits), chaque poche
-// restitue exactement ce qu'elle a donné (✅ mission : un débit scindé
-// page+global ne doit plus rembourser que la poche page). Sans scission connue,
-// comportement historique conservé (tout dans la poche page, global sinon).
-// Ne touche PAS à l'expiration : l'élève récupère ses crédits sans perdre de
-// validité.
-// ✅ mission — IDEMPOTENCE : opts.reqId identifie la requête ; un remboursement
-// déjà journalisé pour ce reqId est ignoré (un même échec ne peut donc jamais
-// provoquer plusieurs remboursements, même si deux branches appellent refund).
-// Retour : { refunded, alreadyRefunded?, update }.
+// ─── Remboursement (mission sécurité financière) ───
+// refundCredits(db, uid, amount, page, opts) → rembourse EXCLUSIVEMENT sur
+// PREUVE DE DÉBIT journalisée :
+//   · opts.reqId (OBLIGATOIRE) identifie le remboursement (anti-double) ;
+//   · la preuve est le journal « consume:<consumeRefId> » (par défaut
+//     consume:<reqId> ; opts.consumeRefId pour les remboursements prouvés sur
+//     un débit d'un autre identifiant — ex. la compensation OCR
+//     « ocr-comp:x » prouve sur « consume:ocr:x ») ;
+//   · le journal doit exister, être de type « consume », correspondre à la
+//     poche demandée (jamais de remboursement dans une mauvaise poche) et
+//     porter un montant positif et COHÉRENT (fromPage + fromGlobal === cost) ;
+//   · les poches restaurées viennent du JOURNAL SERVEUR (fromPage → poche
+//     page du débit, fromGlobal → aiCredits) — les montants transmis par
+//     l'appelant (opts.fromPage/opts.fromGlobal) ne sont plus utilisés ;
+//   · le total restitué ne dépasse jamais le débit d'origine (restitution
+//     INTÉGRALE du débit prouvé — tous les appels remboursent le coût
+//     complet ; un remboursement partiel demanderait une règle de proration
+//     explicite) ;
+//   · garde anti-double (refund:<reqId>) + journal du remboursement écrits
+//     dans la MÊME transaction que la restitution : aucun solde ne change si
+//     une vérification échoue.
+// Retour : { refunded, alreadyRefunded?, refused?, code?, update }.
 async function refundCredits(db, uid, amount, page, opts = {}) {
-  const n = Math.max(0, Math.floor(Number(amount) || 0));
-  if (!n) return { refunded: 0, update: null };
-  const pageField = page && PAGE_FIELD[page] ? PAGE_FIELD[page] : null;
-  const userRef = db.collection('users').doc(uid);
   const reqId = (opts && opts.reqId) ? String(opts.reqId).slice(0, 200) : null;
-  const hasSplit = (opts && (Number.isFinite(Number(opts.fromPage)) || Number.isFinite(Number(opts.fromGlobal))));
-  const splitPage = hasSplit ? Math.max(0, Math.floor(Number(opts.fromPage) || 0)) : null;
-  const splitGlobal = hasSplit ? Math.max(0, Math.floor(Number(opts.fromGlobal) || 0)) : null;
+  if (!reqId) {
+    /* ✅ mission — aucun remboursement sans identifiant vérifiable : jamais
+       de crédit créé sans preuve de débit. */
+    return { refunded: 0, refused: true, code: 'REQID_REQUIRED', update: null };
+  }
+  const n = Math.max(0, Math.floor(Number(amount) || 0));
+  if (!n) return { refunded: 0, refused: true, code: 'AMOUNT_REQUIRED', update: null };
+  const userRef = db.collection('users').doc(uid);
+  const wantField = (page && PAGE_FIELD[page]) ? PAGE_FIELD[page] : null;
   return db.runTransaction(async (transaction) => {
-    // ✅ anti double-remboursement : garde journalisée, lue dans la transaction
-    if (reqId) {
-      const refEntry = await transaction.get(userRef.collection('credit_ledger').doc('refund:' + reqId));
-      if (refEntry.exists) {
-        return { refunded: 0, alreadyRefunded: true, update: null };
-      }
+    /* ✅ anti double-remboursement : garde journalisée, lue dans la transaction */
+    const refEntry = await transaction.get(userRef.collection('credit_ledger').doc('refund:' + reqId));
+    if (refEntry.exists) return { refunded: 0, alreadyRefunded: true, update: null };
+    /* ✅ PREUVE DE DÉBIT : le journal du débit d'origine doit exister */
+    const consumeRefId = (opts && opts.consumeRefId) ? String(opts.consumeRefId).slice(0, 200) : reqId;
+    const consumeSnap = await transaction.get(userRef.collection('credit_ledger').doc('consume:' + consumeRefId));
+    if (!consumeSnap.exists) return { refunded: 0, refused: true, code: 'NO_PROOF_OF_DEBIT', update: null };
+    const cd = consumeSnap.data() || {};
+    if (cd.type !== 'consume') return { refunded: 0, refused: true, code: 'INVALID_PROOF', update: null };
+    const origCost = Math.floor(Number(cd.cost) || 0);
+    const origFromPage = Math.max(0, Math.floor(Number(cd.fromPage) || 0));
+    const origFromGlobal = Math.max(0, Math.floor(Number(cd.fromGlobal) || 0));
+    if (origCost <= 0) return { refunded: 0, refused: true, code: 'INVALID_PROOF', update: null };
+    /* ✅ cohérence interne du journal : la scission doit résumer le débit */
+    if (origFromPage + origFromGlobal !== origCost) {
+      return { refunded: 0, refused: true, code: 'INCONSISTENT_PROOF', update: null };
     }
+    /* ✅ jamais dans une mauvaise poche : la poche demandée doit être celle
+       du débit prouvé (page dédiée vs réserve globale) */
+    const proofField = (cd.page && PAGE_FIELD[cd.page]) ? PAGE_FIELD[cd.page] : null;
+    if ((proofField || null) !== (wantField || null)) {
+      return { refunded: 0, refused: true, code: 'WRONG_POCKET', update: null };
+    }
+    /* ✅ jamais plus que le débit réel */
+    if (n > origCost) return { refunded: 0, refused: true, code: 'AMOUNT_EXCEEDS_DEBIT', update: null };
     const snap = await transaction.get(userRef);
-    const data = snap.exists ? snap.data() : {};
+    if (!snap.exists) return { refunded: 0, refused: true, code: 'NO_PROFILE', update: null };
+    const data = snap.data() || {};
     const update = { creditsUpdatedAt: new Date() };
-    if (hasSplit) {
-      if (pageField) update[pageField] = Math.max(0, Number(data?.[pageField] || 0)) + splitPage;
-      update.aiCredits = Math.max(0, Number(data?.aiCredits || 0)) + splitGlobal;
-    } else if (pageField) {
-      const pageCredits = Math.max(0, Number(data?.[pageField] || 0));
-      update[pageField] = pageCredits + n;
-    } else {
-      const credits = Math.max(0, Number(data?.aiCredits || 0));
-      update.aiCredits = credits + n;
-    }
+    if (proofField) update[proofField] = Math.max(0, Number(data?.[proofField] || 0)) + origFromPage;
+    update.aiCredits = Math.max(0, Number(data?.aiCredits || 0)) + origFromGlobal;
     transaction.update(userRef, update);
-    if (reqId) {
-      transaction.set(userRef.collection('credit_ledger').doc('refund:' + reqId), {
-        type: 'refund', page: page || 'global', amount: n,
-        fromPage: splitPage, fromGlobal: splitGlobal,
-        reason: (opts && opts.reason) || '', at: new Date()
-      });
-    }
-    return { refunded: n, alreadyRefunded: false, update };
+    /* ✅ journal du remboursement dans la MÊME transaction (atomique) */
+    transaction.set(userRef.collection('credit_ledger').doc('refund:' + reqId), {
+      type: 'refund', page: cd.page || 'global', amount: origCost,
+      proof: 'consume:' + consumeRefId,
+      fromPage: origFromPage, fromGlobal: origFromGlobal,
+      reason: (opts && opts.reason) || '', at: new Date()
+    });
+    return { refunded: origCost, alreadyRefunded: false, update };
   });
 }
 

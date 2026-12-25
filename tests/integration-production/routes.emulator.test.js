@@ -191,7 +191,7 @@ async function freshUid(tag) {
      branchement kit est vérifié statiquement (5 anchors arv.js). */
   {
     const srcKit = require('fs').readFileSync(require('path').join(__dirname, '..', '..', 'api', 'arv.js'), 'utf8');
-    check('KIT OCR : réservation serveur + débit idempotent reqId « ocr:{pipelineId} » branchés dans le handler kit', srcKit.includes("reserveOcrPipeline(getAdminServices().db, kitUser.uid, kitPipelineId") && srcKit.includes("{ reqId: 'ocr:' + kitPipelineId, reason: 'ocr_pipeline' }"));
+    check('KIT OCR : réservation + DÉBIT atomiques (reserveWithDebit) branchés dans le handler kit', srcKit.includes('reserveWithDebit(') && srcKit.includes("reserved.code === 'NO_CREDITS'") && srcKit.includes("finishOcrPipeline(getAdminServices().db, kitUser.uid, kitPipelineId, outcome)"));
     check('KIT OCR : l\'échec d\'un lot est tracé SERVEUR (markOcrPipeline failed) et ne rembourse pas seul', srcKit.includes('markOcrPipeline(getAdminServices().db, kitUser.uid, kitPipelineId, { failed: true })'));
     check('KIT OCR : la fin de pipeline (ocr-state) est traitée SANS coût et la décision reste serveur', srcKit.includes("kitTask === 'ocr-state'") && srcKit.includes("finishOcrPipeline("));
   }
@@ -201,12 +201,11 @@ async function freshUid(tag) {
   const PID = 'ocr-prod-' + Math.random().toString(36).slice(2, 10);
   const uidK = await freshUid('ocr');
   mockMode = 'ocr-ok';
-  await ocrPipelines.reserveOcrPipeline(db, uidK, PID, 3);
-  await creditsMod.consumeCredits(db, uidK, 1, 'resume', { reqId: 'ocr:' + PID, reason: 'ocr_pipeline' });
+  await ocrPipelines.reserveWithDebit(db, uidK, PID, { cost: 1, page: 'resume', partsExpected: 3 });
   await ocrPipelines.markOcrPipeline(db, uidK, PID, { failed: false });
   await ocrPipelines.markOcrPipeline(db, uidK, PID, { failed: false });
   await ocrPipelines.markOcrPipeline(db, uidK, PID, { failed: false });
-  await ocrPipelines.finishOcrPipeline(db, uidK, PID, 'done', 1, 'resume');
+  await ocrPipelines.finishOcrPipeline(db, uidK, PID, 'done');
   const rawLesson = 'Ma leçon sur les fractions : une fraction représente une part d\'un tout. Le numérateur compte les parts prises, le dénominateur compte les parts totales. Simplifier une fraction consiste à diviser numérateur et dénominateur par un même diviseur commun. Exemple : 6/9 se simplifie en 2/3.';
   mockMode = 'ocr-ok';
   const resP = await callWithTimeout(progressHandler, { url: '/api/progress', uid: uidK, body: { action: 'quickAddSection', rawInput: rawLesson, source: 'photos', pipelineId: PID, opId: 'op-' + uidK } });

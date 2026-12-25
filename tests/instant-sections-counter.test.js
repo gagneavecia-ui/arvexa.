@@ -347,11 +347,14 @@ const TEXTE = 'LECON DE TEST M1 : LA GRAVITATION UNIVERSELLE.\nDeux corps s atti
   console.log('12) Sections brouillon : données conservées intégralement');
   {
     const db = freshFake();
-    /* ✅ mission 6 (C3) — ocrBilled est désormais la vérité SERVEUR : la source
-       « photos » ne suffit plus, il faut un pipeline OCR vérifié (uid + doc
-       ocr_pipelines existant) passé par le client. */
+    /* ✅ mission 6 (C3) + mission sécurité financière — ocrBilled est la
+       vérité SERVEUR : la source « photos » ne suffit plus, il faut un
+       pipeline OCR réservé ET DÉBITÉ dans la même transaction
+       (reserveWithDebit). */
     const ocrPipelines = require('../api/_ocr_pipeline.js');
-    await ocrPipelines.reserveOcrPipeline(db, UID, 'ocrpipe-m1-1', 1);
+    FS.store.set('users/' + UID, { data: { aiCreditsResume: 5, aiCredits: 0 }, version: 1 });
+    const rvSeed = await ocrPipelines.reserveWithDebit(db, UID, 'ocrpipe-m1-1', { cost: 1, page: 'resume', partsExpected: 1 });
+    check('pipeline OCR de test réservé + débité (tx unique)', rvSeed.ok && rvSeed.billing.mode === 'credits', JSON.stringify(rvSeed));
     const r = await quickAddSection(UID, { rawInput: TEXTE, source: 'photos', pipelineId: 'ocrpipe-m1-1', opId: 'opid-m1-draft-00001' });
     const rec = FS.store.get(`${chapterPath(UID, r.subject, r.chapterId)}/sections/${r.sectionId}`);
     check('analysisStatus draft', rec.data.analysisStatus === 'draft');

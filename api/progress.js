@@ -4286,7 +4286,7 @@ async function autoAddSection(uid, body) {
   if (quota && quota.creditMode && !quota.premium && String(body.pipelineId || '')) {
     try {
       const ocrPipelines = require('./_ocr_pipeline');
-      const comp = await ocrPipelines.compensateOcrPipeline(getAdminServices().db, uid, String(body.pipelineId), COSTS.resume, 'resume');
+      const comp = await ocrPipelines.compensateOcrPipeline(getAdminServices().db, uid, String(body.pipelineId)); /* ✅ coût et poches lus par le module dans le journal serveur */
       if (comp.ok && comp.compensated) {
         console.log('[PROGRESS] pipeline OCR vérifié — création de section compensée (1 crédit remboursé' + (comp.alreadyCompensated ? ', déjà compensé par le journal' : '') + ')');
       } else if (!comp.ok) {
@@ -5275,7 +5275,7 @@ async function completeSection(uid, body) {
   if (isDraft && s.ocrPipelineId && quota && quota.creditMode && !quota.premium) {
     try {
       const ocrPipelines = require('./_ocr_pipeline');
-      const comp = await ocrPipelines.compensateOcrPipeline(getAdminServices().db, uid, String(s.ocrPipelineId), COSTS.resume, 'resume');
+      const comp = await ocrPipelines.compensateOcrPipeline(getAdminServices().db, uid, String(s.ocrPipelineId)); /* ✅ coût et poches lus par le module dans le journal serveur */
       if (comp.ok && comp.compensated) {
         console.log('[COMPLETE] pipeline OCR vérifié — complétion compensée (1 crédit remboursé' + (comp.alreadyCompensated ? ', déjà compensé par le journal' : '') + ')');
       } else if (!comp.ok) {

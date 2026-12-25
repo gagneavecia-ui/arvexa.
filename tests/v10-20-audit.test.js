@@ -105,7 +105,7 @@ function makeReq({ method = 'GET', url = '/api/health', headers = {} } = {}) {
      consulté pour les poches d'origine). */
   check('compensation conditionnée à creditMode ET à un pipeline OCR vérifié (plus aucun USAGE des drapeaux client)', /quota && quota\.creditMode && !quota\.premium/.test(srcPr) && srcPr.includes('compensateOcrPipeline') && srcPr.includes('ocrPipelineId') && !/Number\(body\.pipelineOcrBilled\)/.test(srcPr) && !/s\.ocrBilled === true/.test(srcPr) && !/src === 'photos' \|\| src === 'pdf-scan'/.test(srcPr));
   const srcOcr = require('fs').readFileSync(path.join(__dirname, '..', 'api', '_ocr_pipeline.js'), 'utf8');
-  check('remboursement réserve resume (module pipeline serveur : poches restaurées depuis le journal)', srcOcr.includes("refundCredits(db, uidStr, cost, page") && srcOcr.includes("'ocr-comp:' + String(pipelineId)") && srcOcr.includes("fromPage") && srcOcr.includes("fromGlobal"));
+  check('remboursement réserve resume (module pipeline serveur : preuve de débit exigée au journal)', srcOcr.includes('consumeRefId:') && srcOcr.includes("'ocr-comp:' + String(pipelineId)") && srcOcr.includes("consumeLedgerRef(db, uidStr, pipelineId)") && srcOcr.includes('NO_PROOF_OF_DEBIT') && srcOcr.includes('logOcrAnomaly'));
 
   console.log('7) arvexa-extract-tracker.js — seed temps réel');
   const srcT = require('fs').readFileSync(path.join(__dirname, '..', 'arvexa-extract-tracker.js'), 'utf8');

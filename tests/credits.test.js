@@ -92,12 +92,15 @@ function userWith(fields) { return Object.assign({ aiCredits: 0 }, fields); }
     check('aucun débit', db._users.u5.aiCreditsResume === 5);
   }
 
-  console.log('6) refundCredits rembourse la même poche');
+  console.log('6) refundCredits exige une PREUVE de débit (mission sécurité financière)');
   {
     const db = makeDb({ u6: userWith({ aiCreditsResume: 2, aiCredits: 0 }) });
-    await C.consumeCredits(db, 'u6', 1, 'resume');
-    await C.refundCredits(db, 'u6', 1, 'resume');
-    check('page reconstituée', db._users.u6.aiCreditsResume === 2, db._users.u6);
+    const c = await C.consumeCredits(db, 'u6', 1, 'resume', { reqId: 'u6-proof-1' });
+    check('débit journalisé sous reqId', c.allowed && db._users.u6.aiCreditsResume === 1);
+    const rNoReq = await C.refundCredits(db, 'u6', 1, 'resume');
+    check('refund SANS reqId → refusé (solde intact)', rNoReq.refused === true && rNoReq.code === 'REQID_REQUIRED' && db._users.u6.aiCreditsResume === 1, db._users.u6);
+    const r = await C.refundCredits(db, 'u6', 1, 'resume', { reqId: 'u6-proof-1' });
+    check('page reconstituée SUR PREUVE du journal (1 → 2)', db._users.u6.aiCreditsResume === 2 && r.refunded === 1, db._users.u6);
   }
 
   console.log('7) addCredits cumule la validité (pack + pack)');

@@ -2337,10 +2337,22 @@ API : window.ArvexaProgress.{notifyChange, chapterTotal, subjectTotals, getStats
       tryDismiss();
     };
     var snap = null;
+    /* ✅ v10.21 — GARDE CROISÉE D'IDENTITÉ : le uid du marqueur doit CONCORDER
+       avec « arvexa_sync_active_uid » (posé séparément par la confirmation
+       Firebase). Deux clés écrites par deux écrivains indépendants : leur
+       accord prouve que le dernier compte confirmé EST celui du marqueur.
+       Un autre compte sur le même téléphone, une déconnexion → AUCUNE
+       snapshot personnelle peinte avant confirmation Firebase. */
+    function markerUidMatchesActiveUid(markerUid) {
+      try {
+        var active = localStorage.getItem('arvexa_sync_active_uid');
+        return Boolean(markerUid) && Boolean(active) && active !== 'null' && active !== 'undefined' && active === markerUid;
+      } catch (e) { return false; }
+    }
     try {
       var raw = sessionStorage.getItem('arvexa_index_snapshot');
       var sess = JSON.parse(sessionStorage.getItem('arvexa_session') || 'null');
-      if (raw && sess && sess.uid) {
+      if (raw && sess && sess.uid && markerUidMatchesActiveUid(sess.uid)) {
         var parsed = JSON.parse(raw);
         if (parsed && parsed.userData && parsed.uid === sess.uid &&
             (Date.now() - (parsed.savedAt || 0)) < 43200000) {
@@ -2361,7 +2373,7 @@ API : window.ArvexaProgress.{notifyChange, chapterTotal, subjectTotals, getStats
       try {
         var rawLs = localStorage.getItem('arvexa_index_snapshot_persist');
         var sessLs = JSON.parse(localStorage.getItem('arvexa_session') || 'null');
-        if (rawLs && sessLs && sessLs.uid) {
+        if (rawLs && sessLs && sessLs.uid && markerUidMatchesActiveUid(sessLs.uid)) {
           var parsedLs = JSON.parse(rawLs);
           if (parsedLs && parsedLs.userData && parsedLs.uid === sessLs.uid &&
               (Date.now() - (parsedLs.savedAt || 0)) < 43200000) {
@@ -2640,13 +2652,24 @@ API : window.ArvexaProgress.{notifyChange, chapterTotal, subjectTotals, getStats
             var d = null;
             try { d = JSON.parse(localStorage.getItem('arv_parcours_paint_v1') || 'null'); } catch (e) {}
             if (!d || typeof d !== 'object' || !d.phrase) return;
-            /* Garde anti-croisement par compte (même logique que parcours.js) */
+            /* Garde anti-croisement par compte (même logique que parcours.js)
+               ✅ v10.21 — la peinture n'est autorisée que pour le compte
+               CONFIRMÉ actif : __ARVEXA_CURRENT_UID (posé après confirmation)
+               ou le marqueur de session ESTAMPILLÉ dont l'uid concorde avec
+               arvexa_sync_active_uid. Sinon (identité inconnue / autre compte
+               sur le même téléphone) : RIEN n'est peint depuis ce cache. */
             var uid = '';
             try {
               if (window.__ARVEXA_CURRENT_UID) uid = window.__ARVEXA_CURRENT_UID;
-              else { var ses = JSON.parse(localStorage.getItem('arvexa_session') || 'null'); uid = (ses && ses.uid) || ''; }
+              else {
+                var ses = JSON.parse(localStorage.getItem('arvexa_session') || 'null');
+                if (ses && ses.uid) {
+                  var activeUid0 = localStorage.getItem('arvexa_sync_active_uid');
+                  if (activeUid0 && activeUid0 !== 'null' && activeUid0 !== 'undefined' && activeUid0 === ses.uid) uid = ses.uid;
+                }
+              }
             } catch (e) {}
-            if (d.uid && uid && d.uid !== uid) return;
+            if (d.uid && (!uid || d.uid !== uid)) return;
             var byId = function (id) { return document.getElementById(id); };
             var examTxt = byId('psExamTxt'), examEl = byId('psExam');
             if (examTxt && d.examTxt) examTxt.textContent = d.examTxt;
@@ -2991,6 +3014,18 @@ API : window.ArvexaProgress.{notifyChange, chapterTotal, subjectTotals, getStats
     try {
       var sess = null;
       try { sess = JSON.parse(localStorage.getItem('arvexa_session') || 'null'); } catch (e0) { sess = null; }
+      /* ✅ v10.21 — le stamp du marqueur doit CONCORDER avec le compte confirmé
+         actif (arvexa_sync_active_uid). Sinon (autre compte, déconnexion,
+         réponse tardive) : AUCUNE donnée personnelle peinte — zéro divergence
+         entre comptes sur le même téléphone. */
+      var markerIsMine = false;
+      try { markerIsMine = (function () {
+        if (!sess || !sess.uid) return false;
+        var active = null;
+        try { active = localStorage.getItem('arvexa_sync_active_uid'); } catch (eA) {}
+        return Boolean(active) && active !== 'null' && active !== 'undefined' && active === sess.uid;
+      })(); } catch (eM) { markerIsMine = false; }
+      if (sess && !markerIsMine) sess = null; /* marqueur d'un AUTRE compte → ignoré */
       if (!sess || !sess.classId) {
         // Anciens comptes : pas encore de copie locale → cache utilisateur
         // ✅ REVUE — l'identité vient de la confirmation sync (active_uid),
@@ -3412,7 +3447,14 @@ API : window.ArvexaProgress.{notifyChange, chapterTotal, subjectTotals, getStats
       var sp = document.getElementById('appSplash');
       if (!sp) return; /* déjà retiré par la porte instantanée */
       var sess = null, data = null;
+      /* ✅ v10.21 — le stamp du marqueur doit concorder avec le compte confirmé
+         actif (arvexa_sync_active_uid) — un marqueur d'un ANCIEN compte ne
+         restaure JAMAIS l'instantané (le nouveau compte démarre à ZÉRO). */
       try { sess = JSON.parse(localStorage.getItem('arvexa_session') || 'null'); } catch (e) {}
+      var _activeUidSplash = null;
+      try { _activeUidSplash = localStorage.getItem('arvexa_sync_active_uid'); } catch (e) {}
+      var _markerOk = sess && sess.uid && _activeUidSplash && _activeUidSplash !== 'null' && _activeUidSplash !== 'undefined' && _activeUidSplash === sess.uid;
+      try { if (!_markerOk) sess = null; } catch (e) {}
       try { data = ArvexaUserStore.get('arvexa_user_data', null); } catch (e) {}
       /* ✅ mission CORR 2 — durci : un cache SANS propriétaire (_uid absent) n'est
          plus jamais adopté — il pourrait appartenir à un autre compte de l'appareil. */
@@ -3601,10 +3643,18 @@ API : window.ArvexaProgress.{notifyChange, chapterTotal, subjectTotals, getStats
   // ✅ v8.50a — FIGE la classe/examen/prénom dans arvexa_session : l'accueil
   // affiche la vraie carte (Examen national 2027 / BEPC 2027 / objectif) sans aucun appel
   // Firebase. Le snapshot Firestore rafraîchit cette copie locale.
-  function freezeExamInfoToSession(data) {
+  // ✅ v10.21 — STAMP UID : le marqueur est désormais TOUJOURS estampillé du
+  // compte confirmé qui l'écrit (sess.uid) — une réponse TARDIVE d'un ancien
+  // compte ne peut plus fusionner ses champs dans le marqueur du compte
+  // courant, et les lecteurs vérifient le stamp contre « arvexa_sync_active_uid »
+  // avant toute peinture personnelle (aucune donnée d'un autre compte affichée,
+  // même sur le même téléphone).
+  function freezeExamInfoToSession(data, stampUid) {
     try {
       if (!data) return;
       const sess = JSON.parse(localStorage.getItem('arvexa_session') || '{}') || {};
+      if (stampUid) sess.uid = String(stampUid);
+      sess.frozenAt = Date.now();
       if (data.classId) sess.classId = data.classId;
       if (typeof data.exam !== 'undefined') sess.exam = data.exam || '';
       if (typeof data.series !== 'undefined') sess.series = data.series || '';
@@ -3612,6 +3662,19 @@ API : window.ArvexaProgress.{notifyChange, chapterTotal, subjectTotals, getStats
       if (data.firstName) sess.firstName = data.firstName;
       localStorage.setItem('arvexa_session', JSON.stringify(sess));
     } catch (e) {}
+  }
+  /* ✅ v10.21 — le marqueur appartient-il au compte CONFIRMÉ actif ?
+     Le stamp « sess.uid » est confronté à « arvexa_sync_active_uid » (posé par
+     arvexa-sync.js à la confirmation Firebase Auth) : les deux doivent exister
+     et CONCORDER. Un marqueur d'un ancien compte (login d'un autre élève sur le
+     même téléphone, déconnexion passive, réponse tardive) → REFUS de peindre. */
+  function sessionMarkerBelongsToActiveUser(sess) {
+    try {
+      if (!sess || !sess.uid) return false;
+      var active = null;
+      try { active = localStorage.getItem('arvexa_sync_active_uid'); } catch (e0) {}
+      return Boolean(active) && active !== 'null' && active !== 'undefined' && active === sess.uid;
+    } catch (e) { return false; }
   }
 
   // ✅ v8.28 — ÉCONOMIE FIRESTORE : PORTES JOUR (day-gate)
@@ -4853,7 +4916,7 @@ API : window.ArvexaProgress.{notifyChange, chapterTotal, subjectTotals, getStats
             };
             window.dispatchEvent(new Event('arvexa:profile'));
           } catch (e) {}
-          freezeExamInfoToSession(userData);
+          freezeExamInfoToSession(userData, user.uid);
 
           if (userData.accountStatus === 'blocked') {
             if (unsubscribeUser) { unsubscribeUser(); unsubscribeUser = null; }
@@ -4891,7 +4954,7 @@ API : window.ArvexaProgress.{notifyChange, chapterTotal, subjectTotals, getStats
               customClass: userData.customClass || ''
             };
           } catch (e) {}
-          freezeExamInfoToSession(cached);
+          freezeExamInfoToSession(cached, (cached && cached._uid) || user.uid);
           renderUserData(cached);
           showDashboard();
         } else {
@@ -5135,6 +5198,14 @@ API : window.ArvexaProgress.{notifyChange, chapterTotal, subjectTotals, getStats
           if (!navigator.onLine) {
             let offUid = null;
             try { offUid = (JSON.parse(localStorage.getItem('arvexa_session') || 'null') || {}).uid || null; } catch (e) {}
+            /* ✅ v10.21 — le uid du marqueur doit CONCORDER avec le compte
+               confirmé actif (arvexa_sync_active_uid) : un marqueur d'un
+               ANCIEN compte ne déclenche plus le rendu hors-ligne (le nouveau
+               compte démarre à ZÉRO, jamais sur le tableau de bord d'autrui). */
+            try {
+              const activeUidOff = localStorage.getItem('arvexa_sync_active_uid');
+              if (!offUid || !activeUidOff || activeUidOff === 'null' || activeUidOff === 'undefined' || activeUidOff !== offUid) offUid = null;
+            } catch (eOff) { offUid = null; }
             if (offUid) {
               const cachedOffline = getCachedUserData(offUid);
               isAuthResolved = true;

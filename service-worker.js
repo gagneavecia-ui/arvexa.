@@ -46,9 +46,9 @@
 //     rechargement silencieux géré par register-sw.js.
 // ================================================================
 
-let SW_VERSION = 'arvexa-fast-v10.20';
+let SW_VERSION = 'arvexa-fast-v10.21';
 
-const PRECACHE = 'arvexa-precache-v10.20';
+const PRECACHE = 'arvexa-precache-v10.21';
 
 /* Fichiers essentiels précachés à l'installation (petits, rapides) */
 const CORE_ASSETS = [
@@ -77,7 +77,18 @@ const CORE_ASSETS = [
   'arvexa-extract-tracker.js',
   'arvexa-paywall.js',
   'arvexa-sync.js',   /* ✅ v10.14 — sync Firebase progressions (page Résumé = draft) */
-  'arvx-ai.js'        /* ✅ v10.14 — kit IA ARVX (OCR PDF/photos du Résumé = draft) */
+  'arvx-ai.js',       /* ✅ v10.14 — kit IA ARVX (OCR PDF/photos du Résumé = draft) */
+  /* ✅ v10.21 — BARRIÈRE D'IDENTITÉ + stabilité session : ces fichiers DOIVENT
+     être précachés — servis en SWR au premier passage, un navigateur pouvait
+     exécuter l'ANCIENNE version (sans barrière C1) sur la NOUVELLE page →
+     mélanges de comptes sur un même téléphone + données « au mauvais moment ». */
+  'arvexa-user-storage.js',
+  'arvexa-session-guard.js',
+  'arvexa-spa.js',
+  'arvexa-i18n.js',
+  'arvexa-loader.js',
+  'arvexa-precache.js',
+  'katex-utils.js'
 ];
 
 /* ✅ v10.1 — LES PAGES A→Z : chaque page du site est précachée à

@@ -163,6 +163,20 @@ section('C2 — Isolation RÉELLE du LocalStorage/SessionStorage par UID');
   ok('REVUE : gardes anti-réponse-tardive présentes dans les pages (dashboard accueil, users/{uid} arv-progress, 4 callbacks marketplace)', read('index.html').includes('isCurrentSession(reqUid)') && read('arv-progress.html').includes('isCurrentSession(user.uid)') && read('marketplace.html').includes('isCurrentSession(user.uid)') && read('marketplace.html').includes('isCurrentSession(u.uid)'));
   ok('REVUE : la déconnexion délibérée retire l\'identité confirmée (arvexa-confirm + repli sidebar)', read('arvexa-confirm.js').includes("SESSION_KEYS_LOCAL = ['arvexa_session', 'arvexa_user_data', 'arvexa_last_uid', 'arvexa_sync_active_uid']") && read('arvexa-sidebar.js').includes("localStorage.removeItem('arvexa_sync_active_uid')"));
   ok('REVUE : le profil figé de l\'accueil ne s\'appuie plus sur arvexa_last_uid', !read('index.html').includes("localStorage.getItem('arvexa_last_uid')"));
+
+
+  /* ── ✅ mission 6 (C2) — FLASH CARDS : stockage par UID sur génération ET lecture ── */
+  ok('C2-m6 : flashcards.html — le DERNIER paquet généré est scoppé par compte (ArvexaUserStore, plus de clé globale)', read('flashcards.html').includes('ArvexaUserStore.set(DECK_KEY') && !read('flashcards.html').includes('localStorage.setItem(DECK_KEY'));
+  ok('C2-m6 : flashcards-deck.html — charge le module d\'isolation et lit UNIQUEMENT les espaces scoppés', read('flashcards-deck.html').includes('<script src="arvexa-user-storage.js"></script>') && read('flashcards-deck.html').includes("store.get('arvexa_flash_library_v1'") && read('flashcards-deck.html').includes("store.get('arvexa_flash_deck_v1'") && !read('flashcards-deck.html').includes("localStorage.getItem('arvexa_flash_library_v1'") && !read('flashcards-deck.html').includes('localStorage.getItem(DECK_KEY)'));
+  ok('C2-m6 : dynamique — le paquet généré par A est INVISIBLE pour B (même clé, espaces séparés), A le retrouve', (() => {
+    seedActive('uid-A'); store.onSwitch(function () {});
+    store.set('arvexa_flash_deck_v1', { cards: [{ front: 'q', back: 'a' }], subject: 'maths' });
+    seedActive('uid-B'); store.onSwitch(function () {}); // B se connecte
+    const bSees = store.get('arvexa_flash_deck_v1', null);
+    seedActive('uid-A'); store.onSwitch(function () {}); // A revient
+    const aBack = store.get('arvexa_flash_deck_v1', null);
+    return bSees === null && Boolean(aBack) && Array.isArray(aBack.cards) && aBack.cards.length === 1;
+  })());
 }
 
 /* ════════════ CORRECTION 3 — crédits et remboursements ════════════ */

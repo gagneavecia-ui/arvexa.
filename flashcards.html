@@ -926,13 +926,16 @@ window.ARVX_SND = (function () {
       $('genSub3').textContent = cards.length + ' cartes prêtes — ouverture…';
       try { if (window.ARVX_SND) ARVX_SND.play('chime'); } catch (e) {} /* ✅ v10.10 — carillon : cartes prêtes */
       try {
-        localStorage.setItem(DECK_KEY, JSON.stringify({
+        /* ✅ mission 6 (C2) — le DERNIER paquet généré est scoppé PAR COMPTE
+           (ArvexaUserStore → « arvexa_flash_deck_v1@uid ») : la page de
+           lecture ne peut plus servir le paquet d'un autre compte. */
+        ArvexaUserStore.set(DECK_KEY, {
           cards: cards,
           subject: selSubject,
           subjectLabel: SUBJECT_META[selSubject]?.label || selSubject,
           chapterTitle: courseLabel,
           savedAt: Date.now()
-        }));
+        });
       } catch (e) {}
       /* ✅ v8.91 — le paquet entre dans la BIBLIOTHÈQUE (par matière) : même si
          l'élève quitte la page ou génère un autre paquet ensuite, celui-ci

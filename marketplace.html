@@ -1829,6 +1829,17 @@
     // ⚡ v8.60a — dès que l'état d'auth est connu, on retire le loader :
     // la page statique (packs, premium, teasers) est déjà affichée.
     try { if (window.__arvexaBootHide) window.__arvexaBootHide(); } catch (e) {}
+    /* ✅ Correction prod — CONFIRMATION D'IDENTITÉ (même mécanisme que
+       flashcards.html) : cette page n'embarque ni arvexa-sync.js ni
+       auth-guard.js → ArvexaUserStore.uid() restait null pour toujours →
+       peinture cache impossible (get() = null) ET réponses Firestore
+       rejetées (isCurrentSession() = false sur le onSnapshot ET la lecture
+       serveur) → compteurs figés sur « — » alors que le solde existe. */
+    try {
+      if (window.ArvexaUserStore && typeof window.ArvexaUserStore.confirmUid === 'function') {
+        if (user) window.ArvexaUserStore.confirmUid(user.uid);
+      }
+    } catch (eConfirm) {}
     refreshManualLinks();
     if (!user) {
       /* ✅ v10.21 — ANTI-DÉCONNEXION : un null PASSAGER (fenêtre « loose » du
@@ -1838,6 +1849,11 @@
         try { if (window.ARVSkel) ARVSkel.settled('balance'); } catch (e) {}
         return;
       }
+      try {
+        if (window.ArvexaUserStore && typeof window.ArvexaUserStore.revoke === 'function') {
+          window.ArvexaUserStore.revoke();
+        }
+      } catch (eRevoke) {}
       $('creditsChipValue').textContent = '—';
       $('cntResume').textContent = '—';
       $('cntExam').textContent = '—';

@@ -5107,6 +5107,13 @@ API : window.ArvexaProgress.{notifyChange, chapterTotal, subjectTotals, getStats
       currentUid = null;
       lastSnapshotUid = null;
       clearSession();
+      /* ✅ Correction prod — révoquer l'identité confirmée : aucun cache
+         scoppé ni réponse Firestore ne peut plus peindre pour ce compte. */
+      try {
+        if (window.ArvexaUserStore && typeof window.ArvexaUserStore.revoke === 'function') {
+          window.ArvexaUserStore.revoke();
+        }
+      } catch (eRevoke) {}
       redirectToLogin();
     }
 
@@ -5117,6 +5124,18 @@ API : window.ArvexaProgress.{notifyChange, chapterTotal, subjectTotals, getStats
         if (user.uid === currentUid) return;
         currentUid = user.uid;
         saveSession(user);
+        /* ✅ Correction prod — CONFIRMATION D'IDENTITÉ (même mécanisme que
+           flashcards.html / arvexa-sync.js v1.2+) : le sync inline de cette
+           page est une v1.2 ANCIENNE sans confirmUid → ArvexaUserStore.uid()
+           restait null → caches scoppés illisibles (get() = null) ET toutes
+           les réponses Firestore rejetées (isCurrentSession() = false) →
+           tableau de bord à 0 et données « jamais au bon moment ». La
+           confirmation ouvre la lecture scoppée + le temps réel. */
+        try {
+          if (window.ArvexaUserStore && typeof window.ArvexaUserStore.confirmUid === 'function') {
+            window.ArvexaUserStore.confirmUid(user.uid);
+          }
+        } catch (eConfirm) {}
         onAuthenticated(user);
         return;
       }
@@ -5138,6 +5157,14 @@ API : window.ArvexaProgress.{notifyChange, chapterTotal, subjectTotals, getStats
             if (offUid) {
               const cachedOffline = getCachedUserData(offUid);
               isAuthResolved = true;
+              /* ✅ Correction prod — identité hors-ligne confirmée depuis la
+                 session locale : les caches scoppés (par compte) restent
+                 lisibles quand Firebase ne peut pas répondre (réseau). */
+              try {
+                if (window.ArvexaUserStore && typeof window.ArvexaUserStore.confirmUid === 'function') {
+                  window.ArvexaUserStore.confirmUid(offUid);
+                }
+              } catch (eConfirm) {}
               if (cachedOffline) { userData = cachedOffline; renderUserData(cachedOffline); }
               showDashboard();
               return;

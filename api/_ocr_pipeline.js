@@ -302,54 +302,161 @@ async function finishOcrPipeline(db, uid, pipelineId, outcome) {
   return { ok: true, status: 'refunded', action: 'refund' };
 }
 
-/* ── COMPENSATION DE COMPLÉTION (progress.js) ──
-   Vérifie : propriétaire, statut « completed », absence de compensation
-   précédente (verrou « compensated » posé en TRANSACTION avec re-lecture)
-   et PREUVE du débit OCR (journal consume:ocr:<id>). Le remboursement réel
-   est idempotent (reqId « ocr-comp:<id> » prouvé sur le journal du débit) :
-   des appels concurrents ne peuvent jamais payer deux fois ; un crash entre
-   le remboursement et le verrou est réparable (alreadyRefunded → verrou). */
+/* ── COMPENSATION DE COMPLÉTION (progress.js) — machine à états récupérable ──
+   États du champ « compensation » du document pipeline :
+     pending      → jamais tentée (champ absent du doc)
+     compensating → verrou posé (tentative EN COURS ou INTERROMPUE : reprise)
+     compensated  → remboursement CONFIRMÉ (posé UNIQUEMENT après confirmation)
+     failed       → erreur récupérable (reprise autorisée)
+   Règles (mission finale) :
+   · éligibilité vérifiée en transaction : uid propriétaire, statut
+     « completed », jamais « compensated » ;
+   · verrou « compensating » posé ATOMIQUEMENT AVANT tout remboursement ;
+   · remboursement EXCLUSIVEMENT sur le journal du débit original
+     (consume:ocr:<id>) via la clé d'idempotence stable « ocr-comp:<id> » ;
+   · « compensated » n'est jamais une PREUVE : la preuve est le journal
+     « refund:ocr-comp:<id> » — un pipeline marqué par l'ancienne version
+     sans remboursement effectif est réparé par la reprise ;
+   · panne après verrou → reprise sûre (l'état « compensating »/« failed »
+     repart) ; le journal refund existant est reconnu → JAMAIS de double
+     restitution ;
+   · une erreur n'est JAMAIS transformée silencieusement en succès. */
 async function compensateOcrPipeline(db, uid, pipelineId) {
   if (!isValidPipelineId(pipelineId)) return { ok: false, code: 'PIPELINE_INVALID' };
   const ref = pipelineRef(db, pipelineId);
   const uidStr = String(uid);
   const consumeReqId = 'ocr:' + String(pipelineId);
-  /* 1) éligibilité + verrou (transaction : lectures avant écriture) */
-  const dec = await db.runTransaction(async (tx) => {
-    const pSnap = await tx.get(ref);
-    if (!pSnap.exists) return { ok: false, code: 'PIPELINE_UNKNOWN' };
-    const d = pSnap.data() || {};
-    if (d.uid !== uidStr) return { ok: false, code: 'PIPELINE_OWNERSHIP' };
-    if (d.compensated) return { ok: true, compensated: false, alreadyCompensated: true };
-    if (d.status !== 'completed') return { ok: false, code: 'PIPELINE_NOT_COMPLETED' };
-    /* preuve de débit exigée dans la MÊME transaction */
-    const consumeSnap = await tx.get(consumeLedgerRef(db, uidStr, pipelineId));
-    const cd = consumeSnap.exists ? (consumeSnap.data() || {}) : null;
-    if (!cd || cd.type !== 'consume' || !(Math.floor(Number(cd.cost) || 0) > 0)) {
-      return { ok: false, code: 'NO_PROOF_OF_DEBIT', anomaly: true };
-    }
-    tx.set(ref, { compensated: true, compensatedAt: new Date(), updatedAt: new Date() }, { merge: true });
-    return { ok: true, compensated: true, cost: Math.floor(Number(cd.cost) || 0), page: String(cd.page || 'resume') };
-  });
-  if (!dec.ok || !dec.compensated) {
+  const refundReqId = 'ocr-comp:' + String(pipelineId);
+
+  /* 1) éligibilité + VERROU atomique (transaction : lectures AVANT écritures) */
+  let dec = null;
+  try {
+    dec = await db.runTransaction(async (tx) => {
+      const pSnap = await tx.get(ref);
+      if (!pSnap.exists) return { ok: false, code: 'PIPELINE_UNKNOWN' };
+      const d = pSnap.data() || {};
+      if (d.uid !== uidStr) return { ok: false, code: 'PIPELINE_OWNERSHIP' };
+      const comp = d.compensation || {};
+      if (comp.state === 'compensated') return { ok: true, action: 'none', alreadyCompensated: true };
+      /* ⚠️ le simple champ « compensated: true » (ancienne version) n'est PAS
+         traité comme une preuve de remboursement : le flux passe par le
+         verrou puis par le journal — un pipeline marqué mais non remboursé
+         sera réparé par cette reprise. */
+      if (d.status !== 'completed') return { ok: false, code: 'PIPELINE_NOT_COMPLETED' };
+      /* preuve de débit exigée dans la MÊME transaction */
+      const consumeSnap = await tx.get(consumeLedgerRef(db, uidStr, pipelineId));
+      const cd = consumeSnap.exists ? (consumeSnap.data() || {}) : null;
+      if (!cd || cd.type !== 'consume' || !(Math.floor(Number(cd.cost) || 0) > 0)) {
+        tx.set(ref, { compensation: { state: 'failed', reason: 'no_proof_of_debit', reqId: refundReqId, proof: consumeReqId, attempts: (Number(comp.attempts) || 0) + 1, updatedAt: new Date() } }, { merge: true });
+        return { ok: false, code: 'NO_PROOF_OF_DEBIT', anomaly: true };
+      }
+      /* verrou atomique : « compensating » (nouvelle tentative OU reprise) */
+      tx.set(ref, {
+        compensation: {
+          state: 'compensating',
+          reqId: refundReqId,
+          proof: consumeReqId,
+          attempts: (Number(comp.attempts) || 0) + 1,
+          lockedAt: new Date(),
+          updatedAt: new Date()
+        }
+      }, { merge: true });
+      return {
+        ok: true, action: 'refund',
+        cost: Math.floor(Number(cd.cost) || 0),
+        page: String(cd.page || 'resume'),
+        resuming: comp.state === 'compensating' || comp.state === 'failed'
+      };
+    });
+  } catch (txErr) {
+    /* panne Firestore sur le verrou : rien n'a été écrit ni remboursé —
+       erreur EXPLICITE, jamais de faux succès */
+    return { ok: false, code: 'COMPENSATION_LOCK_ERROR', error: txErr.message };
+  }
+  if (!dec.ok) {
     if (dec.anomaly) await logOcrAnomaly(db, uidStr, pipelineId, 'compensation_without_proof');
     return dec;
   }
-  /* 2) remboursement idempotent, prouvé sur le journal du débit OCR
-     (poches servies par le journal, jamais par des montants d'appelant) */
+  if (dec.action === 'none') return { ok: true, compensated: false, alreadyCompensated: true };
+
+  /* 2) remboursement idempotent EXCLUSIVEMENT sur le journal du débit
+     original — le montant (exact) et les poches viennent de la preuve lue
+     en transaction ; la clé stable « ocr-comp:<id> » fait reconnaître un
+     remboursement déjà effectif (crash avant confirmation) sans le répéter. */
   const { refundCredits } = require('./_credits');
-  const r = await refundCredits(db, uidStr, dec.cost, dec.page === 'global' ? null : dec.page, {
-    reqId: 'ocr-comp:' + String(pipelineId),
-    consumeRefId: consumeReqId,
-    reason: 'ocr_pipeline_completion_compensation'
-  });
-  if (r && r.refused) {
+  let r = null;
+  let recovered = false;
+  try {
+    r = await refundCredits(db, uidStr, dec.cost, dec.page === 'global' ? null : dec.page, {
+      reqId: refundReqId,
+      consumeRefId: consumeReqId,
+      reason: 'ocr_pipeline_completion_compensation'
+    });
+  } catch (refundErr) {
+    /* panne réelle pendant le remboursement → état « failed » récupérable ;
+       JAMAIS de succès silencieux */
+    await markCompensationFailed(db, ref, 'refund_error:' + refundErr.message);
+    await logOcrAnomaly(db, uidStr, pipelineId, 'compensation_refund_error:' + refundErr.message);
+    return { ok: false, code: 'COMPENSATION_REFUND_ERROR', error: refundErr.message };
+  }
+  if (r && r.refused && !r.alreadyRefunded) {
+    await markCompensationFailed(db, ref, 'refund_refused:' + (r.code || '?'));
     await logOcrAnomaly(db, uidStr, pipelineId, 'compensation_refused:' + (r.code || '?'));
     return { ok: false, code: r.code || 'COMPENSATION_REFUSED' };
   }
-  return { ok: true, compensated: true, alreadyCompensated: Boolean(r && r.alreadyRefunded) };
+  if (r && r.alreadyRefunded) {
+    /* reprise : le journal « refund:ocr-comp:<id> » prouve un remboursement
+       antérieur — reconnaissance SANS double restitution */
+    recovered = true;
+  }
+
+  /* 3) confirmation « compensated » UNIQUEMENT après remboursement confirmé */
+  let confirmed = true;
+  try {
+    await db.runTransaction(async (tx) => {
+      const pSnap = await tx.get(ref);
+      if (!pSnap.exists) return;
+      const d = pSnap.data() || {};
+      const comp = d.compensation || {};
+      if (comp.state === 'compensated') return;
+      tx.set(ref, {
+        compensated: true, /* compatibilité — la PREUVE reste le journal refund */
+        compensatedAt: new Date(),
+        compensation: {
+          state: 'compensated',
+          reqId: refundReqId,
+          proof: consumeReqId,
+          attempts: Number(comp.attempts) || 1,
+          refunded: true,
+          updatedAt: new Date()
+        }
+      }, { merge: true });
+    });
+  } catch (confirmErr) {
+    /* la confirmation n'est PAS l'opération financière : le remboursement est
+       effectif et prouvé au journal ; l'état reste « compensating » → la
+       reprise suivante reconnaîtra le journal et reconfirmera sans payer.
+       Le retour reste transparent : confirmed:false n'est pas un succès
+       silencieux. */
+    confirmed = false;
+    await logOcrAnomaly(db, uidStr, pipelineId, 'compensation_confirm_error:' + confirmErr.message);
+  }
+  return { ok: true, compensated: true, confirmed: confirmed, recoveredFromJournal: recovered, resuming: Boolean(dec.resuming) };
 }
 
+/* Marque « failed » (état récupérable) sans jamais écraser un succès confirmé. */
+async function markCompensationFailed(db, ref, reason) {
+  try {
+    await db.runTransaction(async (tx) => {
+      const snap = await tx.get(ref);
+      if (!snap.exists) return;
+      const d = snap.data() || {};
+      const comp = d.compensation || {};
+      if (comp.state === 'compensated') return;
+      tx.set(ref, { compensation: { state: 'failed', reason: String(reason || ''), reqId: comp.reqId || null, proof: comp.proof || null, attempts: Number(comp.attempts) || 1, updatedAt: new Date() } }, { merge: true });
+    });
+  } catch (e) { /* l'état reste « compensating » : la reprise reste sûre */ }
+}
 /* ── Lecture (vérification serveur : le client ne déclare rien) ── */
 async function getOcrPipeline(db, uid, pipelineId) {
   if (!isValidPipelineId(pipelineId)) return null;

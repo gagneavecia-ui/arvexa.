@@ -265,10 +265,11 @@ async function addCredits(db, uid, { credits, validityDays, page } = {}) {
 //   · les poches restaurées viennent du JOURNAL SERVEUR (fromPage → poche
 //     page du débit, fromGlobal → aiCredits) — les montants transmis par
 //     l'appelant (opts.fromPage/opts.fromGlobal) ne sont plus utilisés ;
-//   · le total restitué ne dépasse jamais le débit d'origine (restitution
-//     INTÉGRALE du débit prouvé — tous les appels remboursent le coût
-//     complet ; un remboursement partiel demanderait une règle de proration
-//     explicite) ;
+//   · montant EXIGÉ = débit prouvé (mission finale) : le montant demandé
+//     doit être ÉGAL au cost du journal — inférieur → AMOUNT_BELOW_DEBIT,
+//     supérieur → AMOUNT_EXCEEDS_DEBIT, REFUS sans modification de solde ;
+//     aucun remboursement partiel sans comptabilité dédiée du
+//     déjà-restitué ; les poches restaurées viennent toujours du journal
 //   · garde anti-double (refund:<reqId>) + journal du remboursement écrits
 //     dans la MÊME transaction que la restitution : aucun solde ne change si
 //     une vérification échoue.
@@ -308,8 +309,15 @@ async function refundCredits(db, uid, amount, page, opts = {}) {
     if ((proofField || null) !== (wantField || null)) {
       return { refunded: 0, refused: true, code: 'WRONG_POCKET', update: null };
     }
-    /* ✅ jamais plus que le débit réel */
-    if (n > origCost) return { refunded: 0, refused: true, code: 'AMOUNT_EXCEEDS_DEBIT', update: null };
+    /* ✅ mission FINALE — montant EXACT exigé : le montant demandé doit être
+       ÉGAL au débit prouvé (tous les parcours actuels remboursent le débit
+       intégral). Inférieur OU supérieur → REFUS explicite, aucun solde
+       modifié. Aucun remboursement partiel sans comptabilité dédiée du
+       déjà-restitué. Le montant ne sert qu'au contrôle de cohérence : les
+       poches restaurées viennent toujours du journal serveur. */
+    if (n !== origCost) {
+      return { refunded: 0, refused: true, code: (n < origCost ? 'AMOUNT_BELOW_DEBIT' : 'AMOUNT_EXCEEDS_DEBIT'), update: null };
+    }
     const snap = await transaction.get(userRef);
     if (!snap.exists) return { refunded: 0, refused: true, code: 'NO_PROFILE', update: null };
     const data = snap.data() || {};

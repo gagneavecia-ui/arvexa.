@@ -291,12 +291,19 @@ section('C4 — Carte de régularité branchée sur Firestore');
 }
 
 /* ════════════ CORRECTION 5 — bouton Menu page Résumé ════════════ */
-section('C5 — Page Résumé (arv.html) : bouton Menu supprimé, Retour conservé');
+section('C5 — Page Résumé (arv-progress.html) : bouton Menu supprimé, Retour conservé — ARV Assistant garde son Menu');
 {
+  /* ✅ correction mission 6 — l'audit a montré que la cible était la page
+     RÉSUMÉ (arv-progress.html) et non ARV Assistant (arv.html) : le test
+     vérifie désormais le VRAI fichier et échoue si le bouton Menu y
+     réapparaît. ARV Assistant garde son bouton Menu (restauré). */
+  const pr = read('arv-progress.html');
   const arv = read('arv.html');
-  ok('aucune trace du bouton Menu (HTML, CSS ou JS)', !arv.includes('menu-btn') && !arv.includes('menuBtn'));
-  ok('bouton Retour présent et fonctionnel (lien accueil avec aria-label Retour)', /<a href="index\.html" class="icon-btn" aria-label="Retour" title="Retour">/.test(arv));
-  ok('le reste de la page est intact (génération IA et conversations non touchées)', arv.includes('id="refreshBtn"') && arv.includes('closeSidebar'));
+  ok('arv-progress (Résumé) : aucune trace du bouton Menu (HTML, CSS ou id menuToggle)', !pr.includes('menuToggle') && !pr.includes('menu-toggle') && !pr.includes('aria-controls="arvxSidebar"'));
+  ok('arv-progress (Résumé) : bouton Retour présent (aria-label Retour)', /<button class="back-btn hidden" id="backBtn" aria-label="Retour">/.test(pr));
+  ok('arv.html (ARV Assistant) : le bouton Menu est PRÉSENT et branché sur openSidebar', arv.includes('<button class="menu-btn" id="menuBtn" aria-label="Menu">') && arv.includes("menuBtn.addEventListener('click', openSidebar)"));
+  ok('arv.html (ARV Assistant) : bouton Retour conservé (lien accueil avec aria-label Retour)', /<a href="index\.html" class="icon-btn" aria-label="Retour" title="Retour">/.test(arv));
+  ok('arv.html (ARV Assistant) : le reste de la page est intact (conversations non touchées)', arv.includes('id="refreshBtn"') && arv.includes('closeSidebar'));
 }
 
 /* ════════════ bilan ════════════ */

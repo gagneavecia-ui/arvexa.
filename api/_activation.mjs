@@ -139,8 +139,13 @@ async function activateCheckoutInner(db, pendingRef, pending, paidAmount, meta =
 
   if (pending.kind === 'credits') {
     // ═══ PACK DE CRÉDITS : créditer + purchase ═══
-    const creditsAmount = Math.max(1, Math.floor(Number(pending.credits) || 0));
-    const validityDays = Math.max(1, Math.floor(Number(pending.validityDays) || 30));
+    /* ✅ mission audit — AUCUNE conversion silencieuse : les valeurs BRUTES du
+       produit sont transmises à addCredits, qui les valide STRICTEMENT
+       (entier fini > 0, bornes, page autorisée) et refuse explicitement toute
+       donnée invalide — jamais de crédit minimum ni de durée par défaut
+       créés à partir d'une donnée malformée. */
+    const creditsAmount = pending.credits;
+    const validityDays = pending.validityDays;
     // ⚡ v8.64a — CRÉDITS PAR PAGE : pending.creditPage ('resume'|'chat'|'exam')
     // désigne la réserve DÉDIÉE à créditer ; null = réserve globale héritée.
     // La valeur vient du produit Firestore relu par creer-checkout — jamais
@@ -151,6 +156,13 @@ async function activateCheckoutInner(db, pendingRef, pending, paidAmount, meta =
       : null;
     const { addCredits } = await import('./_credits.js');
     const creditResult = await addCredits(db, pending.uid, { credits: creditsAmount, validityDays, page: creditPage });
+    if (!creditResult || creditResult.refused) {
+      /* ✅ mission audit — données produit invalides → AUCUN crédit, AUCUN
+         statut « granted » : le verrou est relâché (retour « pending » par le
+         filet de activateCheckout) et l'anomalie est explicite pour reprise
+         manuelle par l'exploitation. */
+      throw new Error('credits_grant_refused:' + ((creditResult && creditResult.code) || 'no_result') + ':' + pendingRef.id);
+    }
 
     await userRef.collection('purchases').doc(pendingRef.id).set({
       kind: 'credits',

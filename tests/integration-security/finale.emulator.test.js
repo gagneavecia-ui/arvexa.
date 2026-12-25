@@ -362,8 +362,179 @@ function wrapDbWithTxFailure(realDb, failRef) {
   const bv8c = await balances(uidV8);
   check('V8 : reprise après interruption réelle → journal refund reconnu APRÈS validation (recoveredFromJournal), UNE SEULE restitution au total', rv8a && rv8a.ok === false && bv8m.resume - bv8a.resume === 1 && rv8b.ok && rv8b.compensated && rv8b.recoveredFromJournal === true && bv8c.resume === bv8m.resume, { rv8a: rv8a, avant: bv8a, mid: bv8m, rv8b: rv8b, apres: bv8c });
 
+  /* ══════════ D. AUDIT GLOBAL FINANCIER — VALIDATIONS STRICTES ══════════ */
+  console.log('D. Audit global financier — coûts, crédits, pages et preuves STRICTEMENT validés');
+  /* Les altérations de journaux (CT10/CT11/RF4/RF8) sont le scénario testé :
+     détection d'une preuve malformée — elles sont construites explicitement
+     car le code corrigé ne produit jamais de journal malformé lui-même. */
+
+  /* D.1 — CONSOMMATION : coût strict AVANT toute opération financière */
+  const uidCT1 = await freshUid('ct1');
+  const cCT1 = await credits.consumeCredits(db, uidCT1, 1, 'resume', { reqId: 'ct1', reason: 'test' });
+  const bCT1 = await balances(uidCT1);
+  check('CT1 : coût VALIDE (1) → débit effectif (resume 5 → 4), journal écrit', cCT1.allowed && bCT1.resume === 4 && Boolean(await ledger(uidCT1, 'consume:ct1')), { c: cCT1, b: bCT1 });
+
+  const uidCT2 = await freshUid('ct2');
+  const bCT2a = await balances(uidCT2);
+  const rCT2 = await credits.consumeCredits(db, uidCT2, 0, 'resume', { reqId: 'ct2', reason: 'test' });
+  const bCT2b = await balances(uidCT2);
+  check('CT2 : coût NUL → COST_INVALID, aucun débit, soldes inchangés, aucun journal', rCT2.allowed === false && rCT2.code === 'COST_INVALID' && bCT2b.resume === bCT2a.resume && bCT2b.global === bCT2a.global && !(await ledger(uidCT2, 'consume:ct2')), { r: rCT2, avant: bCT2a, apres: bCT2b });
+
+  const uidCT3 = await freshUid('ct3');
+  const bCT3a = await balances(uidCT3);
+  const rCT3 = await credits.consumeCredits(db, uidCT3, -3, 'resume', { reqId: 'ct3', reason: 'test' });
+  const bCT3b = await balances(uidCT3);
+  check('CT3 : coût NÉGATIF → COST_INVALID, le solde n\'est JAMAIS augmenté, soldes inchangés', rCT3.allowed === false && rCT3.code === 'COST_INVALID' && bCT3b.resume === bCT3a.resume && bCT3b.global === bCT3a.global && bCT3b.resume === 5, { r: rCT3, avant: bCT3a, apres: bCT3b });
+
+  const uidCT4 = await freshUid('ct4');
+  const bCT4a = await balances(uidCT4);
+  const rCT4 = await credits.consumeCredits(db, uidCT4, 1.5, 'resume', { reqId: 'ct4', reason: 'test' });
+  const bCT4b = await balances(uidCT4);
+  check('CT4 : coût DÉCIMAL (1.5) → COST_INVALID (aucune troncature silencieuse), soldes inchangés', rCT4.allowed === false && rCT4.code === 'COST_INVALID' && bCT4b.resume === bCT4a.resume && bCT4b.global === bCT4a.global, { r: rCT4, avant: bCT4a, apres: bCT4b });
+
+  const uidCT5 = await freshUid('ct5');
+  const bCT5a = await balances(uidCT5);
+  const rCT5 = await credits.consumeCredits(db, uidCT5, '1', 'resume', { reqId: 'ct5', reason: 'test' });
+  const bCT5b = await balances(uidCT5);
+  check('CT5 : coût NON NUMÉRIQUE (chaîne « 1 ») → COST_INVALID, soldes inchangés', rCT5.allowed === false && rCT5.code === 'COST_INVALID' && bCT5b.resume === bCT5a.resume && bCT5b.global === bCT5a.global, { r: rCT5, avant: bCT5a, apres: bCT5b });
+
+  const uidCT6 = await freshUid('ct6');
+  const bCT6a = await balances(uidCT6);
+  const rCT6a = await credits.consumeCredits(db, uidCT6, Infinity, 'resume', { reqId: 'ct6a', reason: 'test' });
+  const rCT6b = await credits.consumeCredits(db, uidCT6, NaN, 'resume', { reqId: 'ct6b', reason: 'test' });
+  const bCT6b = await balances(uidCT6);
+  check('CT6 : coût NON FINI (Infinity ET NaN) → COST_INVALID, soldes inchangés', rCT6a.allowed === false && rCT6a.code === 'COST_INVALID' && rCT6b.allowed === false && rCT6b.code === 'COST_INVALID' && bCT6b.resume === bCT6a.resume && bCT6b.global === bCT6a.global, { ra: rCT6a, rb: rCT6b, avant: bCT6a, apres: bCT6b });
+
+  /* D.2 — CONSOMMATION : rejeu reqId validé PAR LE CONTENU */
+  const uidCT7 = await freshUid('ct7');
+  const cCT7a = await credits.consumeCredits(db, uidCT7, 1, 'resume', { reqId: 'ct7', reason: 'test' });
+  const bCT7a = await balances(uidCT7);
+  const cCT7b = await credits.consumeCredits(db, uidCT7, 1, 'resume', { reqId: 'ct7', reason: 'test' });
+  const bCT7b = await balances(uidCT7);
+  check('CT7 : même reqId + MÊME demande → alreadyConsumed (poches d\'origine rejouées), solde JAMAIS re-débité', cCT7a.allowed && cCT7b.allowed && cCT7b.alreadyConsumed === true && cCT7b.fromPage === 1 && cCT7b.cost === 1 && bCT7b.resume === bCT7a.resume && bCT7a.resume === 4, { c1: cCT7a, c2: cCT7b, avant: bCT7a, apres: bCT7b });
+
+  const rCT8 = await credits.consumeCredits(db, uidCT7, 2, 'resume', { reqId: 'ct7', reason: 'test' });
+  const bCT8 = await balances(uidCT7);
+  check('CT8 : même reqId avec COÛT DIFFÉRENT → CONSUME_PROOF_INVALID (réutilisation refusée), aucun débit', rCT8.allowed === false && rCT8.code === 'CONSUME_PROOF_INVALID' && bCT8.resume === 4, { r: rCT8, b: bCT8 });
+
+  const rCT9 = await credits.consumeCredits(db, uidCT7, 1, 'chat', { reqId: 'ct7', reason: 'test' });
+  const bCT9 = await balances(uidCT7);
+  check('CT9 : même reqId avec PAGE DIFFÉRENTE → CONSUME_PROOF_INVALID, aucune poche touchée', rCT9.allowed === false && rCT9.code === 'CONSUME_PROOF_INVALID' && bCT9.resume === 4 && bCT9.chat === 5, { r: rCT9, b: bCT9 });
+
+  await db.collection('users').doc(uidCT7).collection('credit_ledger').doc('consume:ct7').update({ type: 'forged' });
+  const rCT10 = await credits.consumeCredits(db, uidCT7, 1, 'resume', { reqId: 'ct7', reason: 'test' });
+  const bCT10 = await balances(uidCT7);
+  check('CT10 : journal consume MALFORMÉ (type altéré) → CONSUME_PROOF_INVALID, jamais alreadyConsumed sur une preuve incohérente', rCT10.allowed === false && rCT10.code === 'CONSUME_PROOF_INVALID' && rCT10.alreadyConsumed !== true && bCT10.resume === 4, { r: rCT10, b: bCT10 });
+
+  await db.collection('users').doc(uidCT7).collection('credit_ledger').doc('consume:ct7').update({ type: 'consume', fromGlobal: 5 });
+  const rCT11 = await credits.consumeCredits(db, uidCT7, 1, 'resume', { reqId: 'ct7', reason: 'test' });
+  const bCT11 = await balances(uidCT7);
+  check('CT11 : poches dont la SOMME ≠ coût (1+5 ≠ 1) → CONSUME_PROOF_INVALID, soldes inchangés', rCT11.allowed === false && rCT11.code === 'CONSUME_PROOF_INVALID' && bCT11.resume === 4 && bCT11.global === 3, { r: rCT11, b: bCT11 });
+
+  /* D.3 — AJOUT DE CRÉDITS : validation stricte, aucune conversion silencieuse */
+  const uidAD1 = await freshUid('ad1');
+  const tAD1 = Date.now();
+  const aAD1 = await credits.addCredits(db, uidAD1, { credits: 4, validityDays: 10, page: 'resume' });
+  const bAD1 = await balances(uidAD1);
+  const exp1AD = aAD1 && aAD1.expiryMs;
+  check('AD1 : achat VALIDE (4 crédits, 10 jours, réserve resume) → resume 5 → 9, global inchangé, expiration ≈ maintenant + 10 j', aAD1 && !aAD1.refused && aAD1.pageCredits === 9 && bAD1.resume === 9 && bAD1.global === 3 && typeof exp1AD === 'number' && Math.abs(exp1AD - (tAD1 + 10 * 86400000)) < 60000, { a: aAD1, b: bAD1 });
+
+  const rAD2 = await credits.addCredits(db, uidAD1, { credits: -2, validityDays: 5, page: 'resume' });
+  const bAD2 = await balances(uidAD1);
+  check('AD2 : crédits NÉGATIFS → CREDITS_INVALID (jamais convertis en crédit minimum), soldes inchangés', rAD2.refused === true && rAD2.code === 'CREDITS_INVALID' && bAD2.resume === 9 && bAD2.global === 3, { r: rAD2, b: bAD2 });
+
+  const rAD3 = await credits.addCredits(db, uidAD1, { credits: 0, validityDays: 5, page: 'resume' });
+  const bAD3 = await balances(uidAD1);
+  check('AD3 : crédits NULS → CREDITS_INVALID, soldes inchangés', rAD3.refused === true && rAD3.code === 'CREDITS_INVALID' && bAD3.resume === 9 && bAD3.global === 3, { r: rAD3, b: bAD3 });
+
+  const rAD4 = await credits.addCredits(db, uidAD1, { credits: 2.5, validityDays: 5, page: 'resume' });
+  const bAD4 = await balances(uidAD1);
+  check('AD4 : crédits DÉCIMAUX (2.5) → CREDITS_INVALID, soldes inchangés', rAD4.refused === true && rAD4.code === 'CREDITS_INVALID' && bAD4.resume === 9 && bAD4.global === 3, { r: rAD4, b: bAD4 });
+
+  const rAD5a = await credits.addCredits(db, uidAD1, { credits: 1, validityDays: 0, page: 'resume' });
+  const rAD5b = await credits.addCredits(db, uidAD1, { credits: 1, validityDays: -5, page: 'resume' });
+  const rAD5c = await credits.addCredits(db, uidAD1, { credits: 1, validityDays: 2.5, page: 'resume' });
+  const bAD5 = await balances(uidAD1);
+  check('AD5 : durée INVALIDE (0, négative, décimale) → VALIDITY_INVALID (jamais de durée par défaut silencieuse), soldes inchangés', rAD5a.refused === true && rAD5a.code === 'VALIDITY_INVALID' && rAD5b.refused === true && rAD5b.code === 'VALIDITY_INVALID' && rAD5c.refused === true && rAD5c.code === 'VALIDITY_INVALID' && bAD5.resume === 9 && bAD5.global === 3, { ra: rAD5a, rb: rAD5b, rc: rAD5c, b: bAD5 });
+
+  const rAD6 = await credits.addCredits(db, uidAD1, { credits: 3, validityDays: 5, page: 'bogus' });
+  const bAD6 = await balances(uidAD1);
+  check('AD6 : PAGE INCONNUE → PAGE_UNKNOWN (jamais traitée comme réserve globale), soldes inchangés', rAD6.refused === true && rAD6.code === 'PAGE_UNKNOWN' && bAD6.resume === 9 && bAD6.global === 3, { r: rAD6, b: bAD6 });
+
+  const aAD7 = await credits.addCredits(db, uidAD1, { credits: 1, validityDays: 5, page: 'resume' });
+  const bAD7 = await balances(uidAD1);
+  check('AD7 : CUMUL d\'expiration préservé — la nouvelle validité s\'ajoute à la FIN du pack actif (+5 j), crédits cumulés (10)', aAD7 && !aAD7.refused && aAD7.pageCredits === 10 && Math.abs(aAD7.expiryMs - (exp1AD + 5 * 86400000)) < 60000 && bAD7.resume === 10, { a2: aAD7, b: bAD7 });
+
+  /* D.4 — REMBOURSEMENT : preuve strictement validée */
+  const uidRF4 = await freshUid('rf4');
+  await credits.consumeCredits(db, uidRF4, 1, 'resume', { reqId: 'rf4', reason: 'test' });
+  await db.collection('users').doc(uidRF4).collection('credit_ledger').doc('consume:rf4').update({ type: 'consume-x' });
+  const bRF4a = await balances(uidRF4);
+  const rRF4 = await credits.refundCredits(db, uidRF4, 1, 'resume', { reqId: 'rf4' });
+  const bRF4b = await balances(uidRF4);
+  check('RF4 : MAUVAISE PREUVE (type journal ≠ consume) → INVALID_PROOF, aucun crédit, soldes inchangés', rRF4.refused === true && rRF4.code === 'INVALID_PROOF' && bRF4b.resume === bRF4a.resume && bRF4b.global === bRF4a.global, { r: rRF4, avant: bRF4a, apres: bRF4b });
+
+  const uidRF6 = await freshUid('rf6');
+  await credits.consumeCredits(db, uidRF6, 1, 'resume', { reqId: 'rf6', reason: 'test' });
+  const bRF6a = await balances(uidRF6);
+  const rRF6 = await credits.refundCredits(db, uidRF6, 1.5, 'resume', { reqId: 'rf6' });
+  const bRF6b = await balances(uidRF6);
+  check('RF6 : montant DÉCIMAL (1.5) → AMOUNT_INVALID (aucune troncature), aucun crédit, soldes inchangés', rRF6.refused === true && rRF6.code === 'AMOUNT_INVALID' && bRF6b.resume === bRF6a.resume && bRF6b.global === bRF6a.global && !(await ledger(uidRF6, 'refund:rf6')), { r: rRF6, avant: bRF6a, apres: bRF6b });
+
+  const uidRF8 = await freshUid('rf8');
+  await credits.consumeCredits(db, uidRF8, 1, 'resume', { reqId: 'rf8', reason: 'test' });
+  await credits.refundCredits(db, uidRF8, 1, 'resume', { reqId: 'rf8' });
+  await db.collection('users').doc(uidRF8).collection('credit_ledger').doc('refund:rf8').update({ fromPage: 0.5 });
+  const bRF8a = await balances(uidRF8);
+  const rRF8 = await credits.refundCredits(db, uidRF8, 1, 'resume', { reqId: 'rf8' });
+  const bRF8b = await balances(uidRF8);
+  check('RF8 : journal refund MALFORMÉ (fromPage décimal) → REFUND_PROOF_POCKETS, aucun crédit, soldes inchangés', rRF8.refused === true && rRF8.code === 'REFUND_PROOF_POCKETS' && rRF8.alreadyRefunded !== true && bRF8b.resume === bRF8a.resume && bRF8b.global === bRF8a.global, { r: rRF8, avant: bRF8a, apres: bRF8b });
+
+  const uidRF9 = await freshUid('rf9');
+  await credits.consumeCredits(db, uidRF9, 1, 'resume', { reqId: 'rf9', reason: 'test' });
+  await credits.refundCredits(db, uidRF9, 1, 'resume', { reqId: 'rf9' }); /* remboursement VALIDE effectué */
+  const bRF9a = await balances(uidRF9);
+  const rRF9a = await credits.refundCredits(db, uidRF9, 5, 'resume', { reqId: 'rf9' }); /* mauvaise demande : montant */
+  const rRF9b = await credits.refundCredits(db, uidRF9, 1, 'chat', { reqId: 'rf9' }); /* mauvaise demande : poche */
+  const rRF9c = await credits.refundCredits(db, uidRF9, 1, 'resume', { reqId: 'rf9' }); /* demande identique */
+  const bRF9b = await balances(uidRF9);
+  check('RF9 : remboursement déjà effectué — une NOUVELLE demande INCORRECTE reste REFUSÉE (montant → AMOUNT_EXCEEDS_DEBIT, poche → WRONG_POCKET) ; la demande IDENTIQUE reste alreadyRefunded ; total +1 une seule fois', rRF9a.refused === true && rRF9a.code === 'AMOUNT_EXCEEDS_DEBIT' && rRF9b.refused === true && rRF9b.code === 'WRONG_POCKET' && rRF9c.alreadyRefunded === true && bRF9b.resume === 5 && bRF9b.global === 3 && bRF9b.resume === bRF9a.resume, { ra: rRF9a, rb: rRF9b, rc: rRF9c, avant: bRF9a, apres: bRF9b });
+
+  /* D.5 — PIPELINE OCR : coût et page stricts, journal jamais écrasé */
+  const uidPL1 = await freshUid('pl1');
+  const PPL1 = NEWPID();
+  const bPL1a = await balances(uidPL1);
+  const rPL1 = await ocr.reserveWithDebit(db, uidPL1, PPL1, { cost: 1, page: 'bogus', partsExpected: 1 });
+  const bPL1b = await balances(uidPL1);
+  check('PL1 : PAGE INCONNUE à la réservation → PAGE_UNKNOWN (jamais traitée comme réserve globale), aucun pipeline, aucun débit, aucun journal', rPL1.ok === false && rPL1.code === 'PAGE_UNKNOWN' && !(await pipeDoc(PPL1)) && !(await ledger(uidPL1, 'consume:ocr:' + PPL1)) && bPL1b.resume === bPL1a.resume && bPL1b.global === bPL1a.global, { r: rPL1, avant: bPL1a, apres: bPL1b });
+
+  const uidPL2 = await freshUid('pl2');
+  const PPL2 = NEWPID();
+  const bPL2a = await balances(uidPL2);
+  const rPL2a = await ocr.reserveWithDebit(db, uidPL2, PPL2, { cost: 1.5, page: 'resume', partsExpected: 1 });
+  const rPL2b = await ocr.reserveWithDebit(db, uidPL2, PPL2, { cost: -1, page: 'resume', partsExpected: 1 });
+  const bPL2b = await balances(uidPL2);
+  check('PL2 : coût INVALIDE à la réservation (décimal 1.5 ET négatif -1) → COST_INVALID, aucun pipeline, aucun débit, soldes inchangés', rPL2a.ok === false && rPL2a.code === 'COST_INVALID' && rPL2b.ok === false && rPL2b.code === 'COST_INVALID' && !(await pipeDoc(PPL2)) && !(await ledger(uidPL2, 'consume:ocr:' + PPL2)) && bPL2b.resume === bPL2a.resume && bPL2b.global === bPL2a.global, { ra: rPL2a, rb: rPL2b, avant: bPL2a, apres: bPL2b });
+
+  const uidPL3 = await freshUid('pl3');
+  const PPL3 = NEWPID();
+  const bPL3a = await balances(uidPL3);
+  const rPL3 = await ocr.reserveWithDebit(db, uidPL3, PPL3, { cost: 1, page: 'resume', partsExpected: 1 });
+  const pPL3 = await pipeDoc(PPL3);
+  const jPL3 = await ledger(uidPL3, 'consume:ocr:' + PPL3);
+  const bPL3b = await balances(uidPL3);
+  check('PL3 : débit ATOMIQUE valide → pipeline « processing » + billingStatus confirmed + billedReqId lié + journal consume complet + débit réserve, TOUT ensemble', rPL3.ok && rPL3.created && pPL3 && pPL3.status === 'processing' && pPL3.billingStatus === 'confirmed' && pPL3.billedReqId === 'ocr:' + PPL3 && pPL3.billedFromPage === 1 && jPL3 && jPL3.cost === 1 && jPL3.fromPage === 1 && jPL3.fromGlobal === 0 && bPL3b.resume === bPL3a.resume - 1, { r: rPL3, p: pPL3, j: jPL3, avant: bPL3a, apres: bPL3b });
+
+  const rPL4a = await ocr.reserveWithDebit(db, uidPL3, PPL3, { cost: 1, page: 'resume', partsExpected: 1 });
+  const bPL4a = await balances(uidPL3);
+  const rPL4b = await ocr.reserveWithDebit(db, uidPL3, PPL3, { cost: 1, page: 'chat', partsExpected: 1 }); /* même pipeline, page DIFFÉRENTE */
+  const rPL4c = await ocr.reserveWithDebit(db, uidPL3, PPL3, { cost: 2, page: 'resume', partsExpected: 1 }); /* même pipeline, coût DIFFÉRENT */
+  const jPL4 = await ledger(uidPL3, 'consume:ocr:' + PPL3);
+  const bPL4b = await balances(uidPL3);
+  check('PL4 : reprise cohérente OK (replay sans nouveau débit) puis journal INCOHÉRENT avec la demande (page ou coût) → DEBIT_PROOF_MISMATCH ; le journal financier n\'est JAMAIS écrasé, aucun second débit', rPL4a.ok && rPL4a.billing.mode === 'replay' && bPL4a.resume === 4 && rPL4b.ok === false && rPL4b.code === 'DEBIT_PROOF_MISMATCH' && rPL4c.ok === false && rPL4c.code === 'DEBIT_PROOF_MISMATCH' && jPL4 && jPL4.cost === 1 && jPL4.page === 'resume' && bPL4b.resume === 4 && bPL4b.chat === 5, { ra: rPL4a, rb: rPL4b, rc: rPL4c, j: jPL4, avant: bPL4a, apres: bPL4b });
+
   /* ══════════ nettoyage ══════════ */
-  for (const u of [uidA, uidB, uidC, uidD, uidK, uidK2, uidK3, uidK4, uidK5, uidK6, uidK7, uidK7b, uidK8, uidK9]) {
+  for (const u of [uidA, uidB, uidC, uidD, uidK, uidK2, uidK3, uidK4, uidK5, uidK6, uidK7, uidK7b, uidK8, uidK9, uidCT1, uidCT2, uidCT3, uidCT4, uidCT5, uidCT6, uidCT7, uidAD1, uidRF4, uidRF6, uidRF8, uidRF9, uidPL1, uidPL2, uidPL3]) {
     const ref = db.collection('users').doc(u);
     for (const col of await ref.listCollections()) for (const doc of await col.listDocuments()) await doc.delete();
     await ref.delete();

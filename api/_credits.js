@@ -55,6 +55,20 @@ const PAGES = new Set(['resume', 'chat', 'exam', 'flash']);
 // Le champ users/{uid} correspondant à chaque page :
 const PAGE_FIELD = { resume: 'aiCreditsResume', chat: 'aiCreditsChat', exam: 'aiCreditsExam', flash: 'aiCreditsFlash' };
 
+// ─── Bornes de sécurité financière (✅ mission audit) ───
+// Aucune valeur hors bornes n'est acceptée : refus explicite, jamais de
+// conversion silencieuse. Barème réel actuel : coûts 1 à 5, packs page/global.
+const MAX_COST = 1000;            // coût maximum d'une action IA
+const MAX_CREDITS_ADD = 100000;   // crédits maximum crédités en une opération
+const MAX_VALIDITY_DAYS = 3650;   // validité maximum d'un pack (10 ans)
+
+// ✅ mission audit — NOMBRE STRICT : entier fini ≥ 0 exigé pour toute donnée
+// financière (décimal, négatif, non numérique, non fini ou manquant →
+// invalide ; jamais de troncature ou de conversion silencieuse).
+function isStrictNonNegInt(v) {
+  return typeof v === 'number' && Number.isFinite(v) && Number.isInteger(v) && v >= 0;
+}
+
 // ─── Premium : même sémantique que arv.js / exam.js / planner.js ───
 function isPremiumUser(data) {
   if (!data) return false;
@@ -110,7 +124,17 @@ function readCreditsBalance(data, page) {
 // Ne lève JAMAIS pour une raison métier (quota) : renvoie allowed=false.
 // Peut lever une exception technique (Firebase indisponible) — l'appelant
 // doit la traiter en 503 « fail-closed », pas en autorisation gratuite.
+// ✅ mission audit — VALIDATION STRICTE du coût AVANT toute opération
+// financière : entier fini strictement positif ≤ MAX_COST (nul, négatif,
+// décimal, non numérique, non fini → COST_INVALID, sans lecture ni écriture).
+// Le rejeu d'un « reqId » valide le CONTENU du journal (type, coût, page,
+// poches, somme, cohérence) — jamais la seule présence d'un document.
 async function consumeCredits(db, uid, cost, page, opts = {}) {
+  /* ✅ mission audit — coût strict : un coût négatif ne doit JAMAIS augmenter
+     un solde, un coût décimal/nul/malformé ne doit JAMAIS être débité. */
+  if (!isStrictNonNegInt(cost) || cost <= 0 || cost > MAX_COST) {
+    return { allowed: false, mode: 'none', remaining: 0, code: 'COST_INVALID' };
+  }
   const userRef = db.collection('users').doc(uid);
   const ledgerBase = (opts && opts.reqId) ? String(opts.reqId).slice(0, 200) : null;
   return db.runTransaction(async (transaction) => {
@@ -134,11 +158,35 @@ async function consumeCredits(db, uid, cost, page, opts = {}) {
       const prevConsume = await transaction.get(userRef.collection('credit_ledger').doc('consume:' + ledgerBase));
       if (prevConsume && prevConsume.exists) {
         const pc = prevConsume.data() || {};
-        const replFromPage = Math.max(0, Number(pc.fromPage) || 0);
-        const replFromGlobal = Math.max(0, Number(pc.fromGlobal) || 0);
+        /* ✅ mission audit — un journal EXISTANT n'est pas une preuve par sa
+           seule PRÉSENCE : contenu validé STRICTEMENT contre la demande —
+           type « consume », coût identique, page identique, poches entières
+           finies ≥ 0 dont la somme ÉGALE au coût, page cohérente avec la
+           répartition (réserve globale → poche page nécessairement nulle). */
+        const replFromPage = isStrictNonNegInt(pc.fromPage) ? pc.fromPage : -1;
+        const replFromGlobal = isStrictNonNegInt(pc.fromGlobal) ? pc.fromGlobal : -1;
+        const replCost = isStrictNonNegInt(pc.cost) ? pc.cost : -1;
+        const replPage = String(pc.page || 'global');
+        const wantPage = page || 'global';
+        const replOk = pc.type === 'consume'
+          && replCost === cost
+          && replPage === wantPage
+          && replFromPage >= 0 && replFromGlobal >= 0
+          && replFromPage + replFromGlobal === replCost
+          && (wantPage === 'global' ? replFromPage === 0 : true);
+        if (!replOk) {
+          /* journal malformé OU identifiant réutilisé pour une demande
+             différente (coût ou page) → REFUS explicite : jamais
+             « alreadyConsumed » sur une preuve incohérente, aucun solde
+             modifié, aucun crédit créé. */
+          const curGlobal = Math.max(0, Number(data?.aiCredits || 0));
+          return { allowed: false, mode: 'none', remaining: curGlobal, code: 'CONSUME_PROOF_INVALID' };
+        }
         const curGlobal = Math.max(0, Number(data?.aiCredits || 0));
         const pageFieldRepl = (pc.page && PAGE_FIELD[pc.page]) ? PAGE_FIELD[pc.page] : null;
         const curPage = pageFieldRepl ? Math.max(0, Number(data?.[pageFieldRepl] || 0)) : 0;
+        /* ✅ rejeu VALIDE : le résultat d'origine est rejoué — le solde n'est
+           PAS modifié (aucune écriture dans cette branche). */
         return {
           allowed: true,
           alreadyConsumed: true,
@@ -148,7 +196,7 @@ async function consumeCredits(db, uid, cost, page, opts = {}) {
           remainingGlobal: curGlobal,
           fromPage: replFromPage,
           fromGlobal: replFromGlobal,
-          cost: Math.max(0, Number(pc.cost) || 0),
+          cost: replCost,
           reqId: ledgerBase,
           reason: String(pc.reason || '')
         };
@@ -219,8 +267,28 @@ async function consumeCredits(db, uid, cost, page, opts = {}) {
 // Expiration cumulée : si un pack actif existe déjà, la nouvelle validité
 // s'ajoute à la fin du pack courant (jamais de perte d'argent pour l'élève).
 async function addCredits(db, uid, { credits, validityDays, page } = {}) {
-  const amount = Math.max(1, Math.floor(Number(credits) || 0));
-  const days = Math.max(1, Math.floor(Number(validityDays) || 30));
+  /* ✅ mission audit — VALIDATION STRICTE, aucune conversion silencieuse :
+     · credits : entier fini strictement positif ≤ MAX_CREDITS_ADD — négatif,
+       nul, décimal, non numérique, non fini → CREDITS_INVALID (JAMAIS
+       converti en crédit minimum) ;
+     · validityDays : entier fini strictement positif ≤ MAX_VALIDITY_DAYS —
+       invalide → VALIDITY_INVALID (JAMAIS de durée par défaut silencieuse) ;
+     · page : toute valeur fournie doit appartenir aux réserves dédiées
+       (PAGES) → PAGE_UNKNOWN ; undefined/null/'' → réserve globale héritée
+       (compatibilité anciens packs, inchangée).
+     Refus = { refused: true, code } — AUCUN crédit créé, AUCUN solde
+     modifié, aucune date d'expiration modifiée. */
+  if (!isStrictNonNegInt(credits) || credits <= 0 || credits > MAX_CREDITS_ADD) {
+    return { refused: true, code: 'CREDITS_INVALID' };
+  }
+  if (!isStrictNonNegInt(validityDays) || validityDays <= 0 || validityDays > MAX_VALIDITY_DAYS) {
+    return { refused: true, code: 'VALIDITY_INVALID' };
+  }
+  if (page && !PAGES.has(String(page))) {
+    return { refused: true, code: 'PAGE_UNKNOWN' };
+  }
+  const amount = credits;
+  const days = validityDays;
   const pageField = page && PAGE_FIELD[page] ? PAGE_FIELD[page] : null;
   const userRef = db.collection('users').doc(uid);
   return db.runTransaction(async (transaction) => {
@@ -270,6 +338,11 @@ async function addCredits(db, uid, { credits, validityDays, page } = {}) {
 //     supérieur → AMOUNT_EXCEEDS_DEBIT, REFUS sans modification de solde ;
 //     aucun remboursement partiel sans comptabilité dédiée du
 //     déjà-restitué ; les poches restaurées viennent toujours du journal
+//   · mission audit — TOUTES les validations de la demande (montant strict,
+//     poche) précèdent la reconnaissance « déjà remboursé » : un
+//     remboursement déjà effectué ne fait jamais accepter une nouvelle
+//     demande incorrecte ; les nombres (amount, cd.*, rd.*) doivent être des
+//     entiers finis strictement conformes au schéma.
 //   · garde anti-double (refund:<reqId>) VALIDÉE PAR SON CONTENU (mission
 //     validation) : un document existant n'est une preuve que si type =
 //     « refund », proof = « consume:<consumeRefId> », amount = coût du débit
@@ -286,8 +359,16 @@ async function refundCredits(db, uid, amount, page, opts = {}) {
        de crédit créé sans preuve de débit. */
     return { refunded: 0, refused: true, code: 'REQID_REQUIRED', update: null };
   }
-  const n = Math.max(0, Math.floor(Number(amount) || 0));
-  if (!n) return { refunded: 0, refused: true, code: 'AMOUNT_REQUIRED', update: null };
+  /* ✅ mission audit — VALIDATION STRICTE du montant avant tout le reste :
+     absent ou nul → AMOUNT_REQUIRED ; négatif, décimal, non numérique ou non
+     fini → AMOUNT_INVALID. Aucune troncature silencieuse. */
+  if (amount === undefined || amount === null || amount === 0) {
+    return { refunded: 0, refused: true, code: 'AMOUNT_REQUIRED', update: null };
+  }
+  if (!isStrictNonNegInt(amount) || amount <= 0) {
+    return { refunded: 0, refused: true, code: 'AMOUNT_INVALID', update: null };
+  }
+  const n = amount;
   const userRef = db.collection('users').doc(uid);
   const wantField = (page && PAGE_FIELD[page]) ? PAGE_FIELD[page] : null;
   return db.runTransaction(async (transaction) => {
@@ -302,33 +383,27 @@ async function refundCredits(db, uid, amount, page, opts = {}) {
     if (!consumeSnap.exists) return { refunded: 0, refused: true, code: 'NO_PROOF_OF_DEBIT', update: null };
     const cd = consumeSnap.data() || {};
     if (cd.type !== 'consume') return { refunded: 0, refused: true, code: 'INVALID_PROOF', update: null };
-    const origCost = Math.floor(Number(cd.cost) || 0);
-    const origFromPage = Math.max(0, Math.floor(Number(cd.fromPage) || 0));
-    const origFromGlobal = Math.max(0, Math.floor(Number(cd.fromGlobal) || 0));
-    if (origCost <= 0) return { refunded: 0, refused: true, code: 'INVALID_PROOF', update: null };
-    /* ✅ cohérence interne du journal : la scission doit résumer le débit */
+    /* ✅ mission audit — le journal de débit est une PREUVE FINANCIÈRE : ses
+       nombres doivent être des entiers finis strictement conformes au schéma
+       (décimal, négatif, non numérique, non fini ou manquant → REFUS, jamais
+       de troncature silencieuse). */
+    if (!isStrictNonNegInt(cd.cost) || cd.cost <= 0) {
+      return { refunded: 0, refused: true, code: 'INVALID_PROOF', update: null };
+    }
+    const origCost = cd.cost;
+    if (!isStrictNonNegInt(cd.fromPage) || !isStrictNonNegInt(cd.fromGlobal)) {
+      return { refunded: 0, refused: true, code: 'INCONSISTENT_PROOF', update: null };
+    }
+    const origFromPage = cd.fromPage;
+    const origFromGlobal = cd.fromGlobal;
+    /* ✅ cohérence interne du journal : la scission doit résumer EXACTEMENT le
+       débit, avec une page cohérente (réserve globale → poche page nulle ;
+       page héritée inconnue → idem, compatibilité données anciennes). */
     if (origFromPage + origFromGlobal !== origCost) {
       return { refunded: 0, refused: true, code: 'INCONSISTENT_PROOF', update: null };
     }
-    /* ✅ mission VALIDATION — un document « refund:<reqId> » existant n'est
-       JAMAIS une preuve suffisante par sa seule présence : son contenu est
-       validé contre le journal du débit original :
-       · « type » exactement « refund » ;
-       · « proof » exactement « consume:<consumeRefId> » attendu ;
-       · « amount » exactement égal au coût du débit original ;
-       · « fromPage »/« fromGlobal » exactement égaux à la scission du journal.
-       Toute incohérence → REFUS explicite, AUCUNE modification de solde,
-       AUCUN crédit créé. Document cohérent → déjà remboursé (idempotence). */
-    if (refEntry.exists) {
-      const rd = refEntry.data() || {};
-      const rdAmount = Math.max(0, Math.floor(Number(rd.amount) || 0));
-      const rdFromPage = Math.max(0, Math.floor(Number(rd.fromPage) || 0));
-      const rdFromGlobal = Math.max(0, Math.floor(Number(rd.fromGlobal) || 0));
-      if (rd.type !== 'refund') return { refunded: 0, refused: true, code: 'REFUND_PROOF_TYPE', update: null };
-      if (String(rd.proof || '') !== 'consume:' + consumeRefId) return { refunded: 0, refused: true, code: 'REFUND_PROOF_MISMATCH', update: null };
-      if (rdAmount !== origCost) return { refunded: 0, refused: true, code: 'REFUND_PROOF_AMOUNT', update: null };
-      if (rdFromPage !== origFromPage || rdFromGlobal !== origFromGlobal) return { refunded: 0, refused: true, code: 'REFUND_PROOF_POCKETS', update: null };
-      return { refunded: 0, alreadyRefunded: true, update: null };
+    if (!PAGE_FIELD[cd.page] && cd.page !== 'global' && origFromPage !== 0) {
+      return { refunded: 0, refused: true, code: 'INCONSISTENT_PROOF', update: null };
     }
     /* ✅ jamais dans une mauvaise poche : la poche demandée doit être celle
        du débit prouvé (page dédiée vs réserve globale) */
@@ -344,6 +419,28 @@ async function refundCredits(db, uid, amount, page, opts = {}) {
        poches restaurées viennent toujours du journal serveur. */
     if (n !== origCost) {
       return { refunded: 0, refused: true, code: (n < origCost ? 'AMOUNT_BELOW_DEBIT' : 'AMOUNT_EXCEEDS_DEBIT'), update: null };
+    }
+    /* ✅ mission VALIDATION — toutes les validations de la DEMANDE précèdent
+       la reconnaissance « déjà remboursé » : un remboursement déjà effectué
+       ne permet JAMAIS à une nouvelle demande incorrecte d'être acceptée
+       (mauvaise poche → WRONG_POCKET, montant différent → AMOUNT_*_DEBIT).
+       Le document « refund:<reqId> » existant n'est ensuite une preuve que si
+       son CONTENU est strictement conforme :
+       · « type » exactement « refund » ;
+       · « proof » exactement « consume:<consumeRefId> » attendu ;
+       · « amount »/« fromPage »/« fromGlobal » entiers finis ≥ 0 (décimal,
+         négatif, non fini ou manquant → REFUS), « amount » exactement égal au
+         coût du débit original et scission identique au journal.
+       Toute incohérence → REFUS explicite, AUCUNE modification de solde,
+       AUCUN crédit créé. Document cohérent + demande valide → déjà
+       remboursé (idempotence, aucune écriture). */
+    if (refEntry.exists) {
+      const rd = refEntry.data() || {};
+      if (rd.type !== 'refund') return { refunded: 0, refused: true, code: 'REFUND_PROOF_TYPE', update: null };
+      if (String(rd.proof || '') !== 'consume:' + consumeRefId) return { refunded: 0, refused: true, code: 'REFUND_PROOF_MISMATCH', update: null };
+      if (!isStrictNonNegInt(rd.amount) || rd.amount !== origCost) return { refunded: 0, refused: true, code: 'REFUND_PROOF_AMOUNT', update: null };
+      if (!isStrictNonNegInt(rd.fromPage) || !isStrictNonNegInt(rd.fromGlobal) || rd.fromPage !== origFromPage || rd.fromGlobal !== origFromGlobal) return { refunded: 0, refused: true, code: 'REFUND_PROOF_POCKETS', update: null };
+      return { refunded: 0, alreadyRefunded: true, update: null };
     }
     const snap = await transaction.get(userRef);
     if (!snap.exists) return { refunded: 0, refused: true, code: 'NO_PROFILE', update: null };
@@ -387,4 +484,4 @@ async function traceRefundFailure(db, uid, info = {}) {
   }
 }
 
-module.exports = { COSTS, PAGES, PAGE_FIELD, isPremiumUser, readCreditsBalance, consumeCredits, addCredits, refundCredits, traceRefundFailure };
+module.exports = { COSTS, PAGES, PAGE_FIELD, MAX_COST, MAX_CREDITS_ADD, MAX_VALIDITY_DAYS, isPremiumUser, readCreditsBalance, consumeCredits, addCredits, refundCredits, traceRefundFailure };

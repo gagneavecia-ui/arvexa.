@@ -27,6 +27,8 @@ L'architecture de progression locale (`arvexa-sync.js` v1.2, **dupliquée inline
 
 **Garanties conservées** : garde anti-course v1.1 (switch pendant une requête réseau → écritures annulées), stash par UID (A retrouve ses données), push arrayUnion concurrent-sûr, hors-ligne.
 
+**✅ Revue indépendante (correctifs complémentaires)** : au-delà du sync, les écritures **asynchrones** des caches personnels sont gardées par identité (`ArvexaUserStore.sessionToken()`/`isCurrentSession()`) — dashboard accueil, listener `users/{uid}` d'arv-progress, 4 callbacks marketplace : une réponse réseau d'une session périmée est abandonnée sans toucher au cache ni à l'interface. La déconnexion délibérée retire aussi l'identité confirmée (`arvexa_sync_active_uid` purgé par `arvexa-confirm` et le repli sidebar). Détail : `RAPPORT_CORRECTIONS_REVUE_INDEPENDANTE.md`.
+
 ## 3. Résultat attendu vs obtenu
 
 | Exigence de la mission | Statut |

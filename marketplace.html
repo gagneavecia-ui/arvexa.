@@ -1862,6 +1862,8 @@
       if (window.__mktBalUnsub) { try { window.__mktBalUnsub(); } catch (e) {} window.__mktBalUnsub = null; }
       window.__mktBalUnsub = onSnapshot(doc(db, 'users', user.uid),
         (snap) => {
+          /* ✅ revue — emission tardive d'une session périmée : ignorée */
+          if (!ArvexaUserStore.isCurrentSession(user.uid)) return;
           const d = snap.exists() ? snap.data() : {};
           renderBalance(d);
           try {
@@ -1883,6 +1885,8 @@
          fois, délai croissant). Un compteur faux est pire qu'un compteur
          en attente. */
       const snap = await getDoc(doc(db, 'users', user.uid), { source: 'server' });
+      /* ✅ revue — réponse tardive : abandon si le compte actif a changé */
+      if (!ArvexaUserStore.isCurrentSession(user.uid)) return;
       const d = snap.exists() ? snap.data() : {};
       renderBalance(d);
       try {
@@ -1935,6 +1939,8 @@
        TOUJOURS le SERVEUR (jamais la copie locale du SDK). ✅ v9.6 — sur
        erreur, relance programmée au lieu de peindre des zéros. */
     getDoc(doc(getFirestore(app), 'users', user.uid), { source: 'server' }).then((snap) => {
+      /* ✅ revue — réponse tardive : abandon si le compte actif a changé */
+      if (!ArvexaUserStore.isCurrentSession(user.uid)) return;
       const d = snap.exists() ? snap.data() : {};
       renderBalance(d);
       try {
@@ -1957,6 +1963,8 @@
       const u = auth.currentUser;
       if (!u || u.uid !== user.uid) return;
       getDoc(doc(getFirestore(app), 'users', u.uid), { source: 'server' }).then((snap) => {
+        /* ✅ revue — réponse tardive : abandon si le compte actif a changé */
+        if (!ArvexaUserStore.isCurrentSession(u.uid)) return;
         const d = snap.exists() ? snap.data() : {};
         renderBalance(d);
         try {

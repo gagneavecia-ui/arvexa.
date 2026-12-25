@@ -2993,8 +2993,14 @@ API : window.ArvexaProgress.{notifyChange, chapterTotal, subjectTotals, getStats
       try { sess = JSON.parse(localStorage.getItem('arvexa_session') || 'null'); } catch (e0) { sess = null; }
       if (!sess || !sess.classId) {
         // Anciens comptes : pas encore de copie locale → cache utilisateur
+        // ✅ REVUE — l'identité vient de la confirmation sync (active_uid),
+        // JAMAIS de « arvexa_last_uid » (dernier compte vu : pas une preuve
+        // d'identité — un déconnecté ne doit rien lire).
         var uid0 = null;
-        try { uid0 = localStorage.getItem('arvexa_last_uid'); } catch (e1) {}
+        try {
+          var au0 = localStorage.getItem('arvexa_sync_active_uid');
+          if (au0 && au0 !== 'null' && au0 !== 'undefined') uid0 = au0;
+        } catch (e1) {}
         if (uid0) {
           try {
             var cache0 = ArvexaUserStore.get('arvexa_user_data', null);
@@ -4901,6 +4907,10 @@ API : window.ArvexaProgress.{notifyChange, chapterTotal, subjectTotals, getStats
   async function fetchBadgeDashboard() {
     const u = (typeof auth !== 'undefined' && auth && auth.currentUser) ? auth.currentUser : null;
     if (!u) return;
+    /* ✅ revue — jeton de session : cette requête n'appartient qu'au compte
+       présent AU DÉPART ; si le compte change pendant l'aller-retour, la
+       réponse est abandonnée (rien n'est écrit, rien n'est peint). */
+    const reqUid = u.uid;
     if (badgeFetchInFlight) return;
     /* ✅ v8.89 — au plus UNE requête toutes les 5 min (au lieu de 15 s) :
        getDashboard coûte cher côté Firestore (24 chapitres par matière), et
@@ -4929,6 +4939,9 @@ API : window.ArvexaProgress.{notifyChange, chapterTotal, subjectTotals, getStats
         body: JSON.stringify({ action: 'getDashboard', ...(dashFresh ? { noCache: true } : {}) })
       });
       const data = await res.json();
+      /* ✅ revue — réponse tardive d'une session périmée : ABANDON (le compte
+         actif a changé pendant le réseau → jamais de cache ni d'UI écrasés). */
+      if (!ArvexaUserStore.isCurrentSession(reqUid)) return;
       if (data && data.success && data.summary) {
         if (dashFresh) { try { ArvexaUserStore.sremove('arvexa_dash_fresh_at'); } catch (e) {} }
         data._uid = u.uid;

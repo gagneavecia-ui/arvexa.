@@ -100,6 +100,24 @@ async function balances(uid) {
   b = await balances(uidP);
   check('Premium : aucune consommation (soldes intacts)', p1.mode === 'premium' && b.resume === 3 && b.global === 5);
 
+  /* ── ✅ REVUE — scénario ÉPREUVES dynamique : débit initial, échec de
+     génération → remboursement exact, double remboursement refusé,
+     examen du pool livré → reste FACTURÉ, autres catégories intacts. ── */
+  const uidE = await freshUid('exam');
+  await db.collection('users').doc(uidE).set({ aiCreditsExam: 5, aiCreditsResume: 3, aiCreditsChat: 4, aiCreditsFlash: 2, aiCredits: 5, createdAt: new Date() });
+  const ex1 = await credits.consumeCredits(db, uidE, 1, 'exam', { reqId: 'exam-1', reason: 'exam_generation' });
+  b = await balances(uidE);
+  check('EXAM débit initial persisté : exam 5 → 4, autres catégories intactes', ex1.allowed === true && b.exam === 4 && b.resume === 3 && b.chat === 4 && b.flash === 2 && b.global === 5);
+  const exr1 = await credits.refundCredits(db, uidE, 1, 'exam', { reqId: 'exam-1', fromPage: ex1.fromPage, fromGlobal: ex1.fromGlobal, reason: 'exam_generation_failed' });
+  b = await balances(uidE);
+  check('EXAM échec de génération → remboursement EXACT (exam 4 → 5, rien d\'autre ne bouge)', exr1.refunded === 1 && b.exam === 5 && b.resume === 3 && b.chat === 4 && b.flash === 2 && b.global === 5);
+  const exr2 = await credits.refundCredits(db, uidE, 1, 'exam', { reqId: 'exam-1', fromPage: 1, fromGlobal: 0, reason: 'double_attempt' });
+  b = await balances(uidE);
+  check('EXAM double remboursement refusé (exam reste 5, jamais 6)', exr2.alreadyRefunded === true && b.exam === 5);
+  const ex2 = await credits.consumeCredits(db, uidE, 1, 'exam', { reqId: 'exam-pool', reason: 'exam_from_pool' });
+  b = await balances(uidE);
+  check('EXAM fourni depuis le pool → reste FACTURÉ (exam 4, aucun remboursement appelé)', ex2.allowed === true && b.exam === 4);
+
   const uidI1 = await freshUid('iso-A');
   const uidI2 = await freshUid('iso-B');
   await db.collection('users').doc(uidI1).set({ aiCreditsResume: 7, marker: 'compte-A' });
@@ -107,8 +125,13 @@ async function balances(uid) {
   check('isolation Firestore : le document du compte B ne contient RIEN de A', snapB.exists === false || (!snapB.data().marker && !snapB.data().aiCreditsResume));
 
   /* ── CORR 4 : dashboard réel (sections créées → summary/activity/streak) ── */
+  /* ✅ REVUE — vérification du cas mission n°1 AVANT toute création : un
+     compte tout neuf affiche un compteur à ZÉRO (totalSections 0, streak 0,
+     activity vide). Le test échoue si le dashboard invente des données. */
   const uidD = await freshUid('regularite');
   await db.collection('users').doc(uidD).set({ createdAt: new Date(), firstName: 'Test' });
+  const dash0 = await getDashboard(uidD, { noCache: true });
+  check('compte tout neuf SANS section : compteur à zéro (totalSections 0, streak 0, activity vide)', dash0 && dash0.summary && Number(dash0.summary.totalSections) === 0 && dash0.streak && dash0.streak.current === 0 && Array.isArray(dash0.activity) && dash0.activity.every((en) => Number(en.sections) === 0), JSON.stringify(dash0 && dash0.summary));
   const r = await quickAddSection(uidD, { rawInput: 'La photographie numérique : capteurs CMOS, résolution et ouverture du diaphragme pour la mission de régularité ARVEXA. Focale et profondeur de champ.', source: 'texte' });
   const dash = await getDashboard(uidD, { noCache: true });
   check('compteur réel : summary.totalSections == 1 après une création instantanée', dash && dash.summary && Number(dash.summary.totalSections) === 1, JSON.stringify(dash && dash.summary));
@@ -124,7 +147,7 @@ async function balances(uid) {
   check('preuve REST émulateur : le chapitre de la section créée est lisible via l\'API brute', rest.ok);
 
   /* ── nettoyage ── */
-  for (const u of [uidC, uidP, uidI1, uidI2, uidD]) await wipeDeep(db.collection('users').doc(u));
+  for (const u of [uidC, uidP, uidE, uidI1, uidI2, uidD]) await wipeDeep(db.collection('users').doc(u));
 
   console.log(`\n${passed} vérification(s) émulateur passée(s), ${failed} échec(s)`);
   process.exit(failed ? 1 : 0);

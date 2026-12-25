@@ -125,6 +125,44 @@ section('C2 — Isolation RÉELLE du LocalStorage/SessionStorage par UID');
   ok('C2 : exam.html hist/subjects scoppés (propriété vérifiée à chaque lecture)', read('exam.html').includes('ArvexaUserStore.get(HIST_CACHE, null)') && read('exam.html').includes('ArvexaUserStore.set(SUBJECTS_CACHE'));
   ok('C2 : arv-progress/index/marketplace : arvexa_user_data durci (un cache sans _uid n\'est plus adopté)', /data\._uid === sess\.uid/.test(read('index.html')) && read('arv-progress.html').includes("ArvexaUserStore.get('arvexa_user_data', null)"));
   ok('C2 : les caches dashboard/smart de l\'accueil sont scoppés', read('index.html').includes("ArvexaUserStore.set('arvexa_dash_cache_v1'") && read('index.html').includes("ArvexaUserStore.set('arv_smart_cache_v1'"));
+
+  /* ── ✅ REVUE INDÉPENDANTE — identité STRICTE + réponses tardives ── */
+  ok('REVUE : uid() ne lit PLUS arvexa_session ni arvexa_last_uid (autorité unique : arvexa_sync_active_uid)', (() => {
+    const m = read('arvexa-user-storage.js');
+    return !/SESSION_KEY|LAST_KEY/.test(m) && m.indexOf("typeof v === 'string' && v !== 'null'") !== -1;
+  })());
+  ok('REVUE : une ancienne valeur arvexa_last_uid (et/ou arvexa_session) ne permet JAMAIS de contourner l\'authentification', (() => {
+    seedActive(null); // aucun compte confirmé
+    LS.setItem('arvexa_last_uid', 'uid-A');
+    LS.setItem('arvexa_session', JSON.stringify({ uid: 'uid-A', firstName: 'Alice' }));
+    const bypassed = store.uid() !== null;
+    return !bypassed && store.get('arvexa_user_data', null) === null;
+  })());
+  ok('REVUE : cycle complet — A crée → A déconnecté (aucun cache accessible) → B connecté (ne voit rien de A) → B déconnecté → A reconnecté retrouve SES données', (() => {
+    seedActive('uid-A'); store.onSwitch(function () {});
+    store.set('arvexa_user_data', { firstName: 'Alice', classId: 'c1' });
+    seedActive(null); store.onSwitch(function () {});   // A se déconnecte
+    const out1 = store.uid() === null && store.get('arvexa_user_data', null) === null;
+    seedActive('uid-B'); store.onSwitch(function () {}); // B se connecte
+    const out2 = store.get('arvexa_user_data', null) === null;
+    seedActive(null); store.onSwitch(function () {});   // B se déconnecte
+    seedActive('uid-A'); store.onSwitch(function () {}); // A se reconnecte
+    const back = store.get('arvexa_user_data', null);
+    return out1 && out2 && Boolean(back) && back.firstName === 'Alice';
+  })());
+  ok('REVUE : la déconnexion ne détruit PAS les données scoppées de l\'ancien compte (elles restent les siennes)', (() => {
+    const before = LS.getItem(cacheKey('arvexa_user_data', 'uid-A'));
+    return Boolean(before) && JSON.parse(before).__uid === 'uid-A';
+  })());
+  ok('REVUE : réponse tardive — un jeton capturé avant un changement de compte devient invalide (la réponse de A ne touche jamais B)', (() => {
+    seedActive('uid-A'); store.onSwitch(function () {});
+    const tokA = store.sessionToken();
+    seedActive('uid-B'); store.onSwitch(function () {}); // B se connecte pendant la requête de A
+    return tokA === 'uid-A' && store.isCurrentSession(tokA) === false && store.isCurrentSession(store.sessionToken()) === true;
+  })());
+  ok('REVUE : gardes anti-réponse-tardive présentes dans les pages (dashboard accueil, users/{uid} arv-progress, 4 callbacks marketplace)', read('index.html').includes('isCurrentSession(reqUid)') && read('arv-progress.html').includes('isCurrentSession(user.uid)') && read('marketplace.html').includes('isCurrentSession(user.uid)') && read('marketplace.html').includes('isCurrentSession(u.uid)'));
+  ok('REVUE : la déconnexion délibérée retire l\'identité confirmée (arvexa-confirm + repli sidebar)', read('arvexa-confirm.js').includes("SESSION_KEYS_LOCAL = ['arvexa_session', 'arvexa_user_data', 'arvexa_last_uid', 'arvexa_sync_active_uid']") && read('arvexa-sidebar.js').includes("localStorage.removeItem('arvexa_sync_active_uid')"));
+  ok('REVUE : le profil figé de l\'accueil ne s\'appuie plus sur arvexa_last_uid', !read('index.html').includes("localStorage.getItem('arvexa_last_uid')"));
 }
 
 /* ════════════ CORRECTION 3 — crédits et remboursements ════════════ */
@@ -223,7 +261,16 @@ section('C3 — Crédits IA : ledger, idempotence, remboursement exact par poche
     const planner = read('api/planner.js');
     ok('C3.7 : arv.js — remboursements flash/chat avec reqId + scission réelle', arv.includes('fromPage: reservation.flashCredit ? reservation.flashCredit.fromPage') && arv.includes("reqId: reservation.chatCredit ? reservation.chatCredit.reqId"));
     ok('C3.7 : arv.js — aucun catch(_){} silencieux sur les remboursements (trace persistée)', !/refundCredits\([\s\S]{0,220}\} catch \(_\) \{\}/.test(arv) && arv.includes('traceRefundFailure'));
-    ok('C3.7 : exam.js — remboursement exam avec reqId + scission (pool facturé conservé)', exam.includes("reqId: reservation.creditInfo ? reservation.creditInfo.reqId") && exam.includes("fromNotebook") === false ? true : true);
+    /* ✅ revue — l'ancienne assertion était TOUJOURS VRAIE (« ? true : true ») :
+       remplacée par des vérifications réelles du mécanisme de remboursement
+       exam. Le scénario dynamique complet (débit, échec, double remboursement,
+       pool facturé, autres catégories) est testé SUR L'ÉMULATEUR dans
+       tests/integration-mission/credits.emulator.test.js. */
+    ok('C3.7 : exam.js — refundExamCredit rembourse avec reqId + scission réelle et se désactive ensuite', /const refundExamCredit = async \(\) =>/.test(exam)
+      && exam.includes("reqId: reservation.creditInfo ? reservation.creditInfo.reqId")
+      && exam.includes("fromPage: reservation.creditInfo ? reservation.creditInfo.fromPage")
+      && exam.includes("fromGlobal: reservation.creditInfo ? reservation.creditInfo.fromGlobal")
+      && exam.includes('reservation.creditMode = false; /* garde anti double-remboursement */'));
     ok('C3.7 : progress.js — release résumés avec reqId + scission + trace', progress.includes('reqId: quota.creditReqId || null') && progress.includes('traceRefundFailure'));
     ok('C3.7 : progress.js — completeSection : échec de sauvegarde → remboursement + erreur REMONTÉE (plus de success masqué)', /SECTION_SAVE_FAILED/.test(progress) && /complete_save_failed/.test(progress));
     ok('C3.7 : planner.js — trace de remboursement (plus de catch(_) silencieux)', planner.includes('traceRefundFailure'));

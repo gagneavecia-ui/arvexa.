@@ -9310,6 +9310,10 @@ requireAuth({
     // l'accueil si c'est la vue courante (nom affiché, éléments Premium).
     try {
       docSWR(doc(db, 'users', user.uid), (snap) => {
+        /* ✅ revue — emission tardive : si le compte actif a changé depuis la
+           création du listener, cette donnée appartient à l'ANCIENNE session →
+           ni l'état ni le cache ne sont touchés. */
+        if (window.ArvexaUserStore && !ArvexaUserStore.isCurrentSession(user.uid)) return;
         state.userData = snap.data();
         // ✅ v8.57a — re-cache local : le prochain chargement peint le nom
         // instantanément même si Firestore est lent à répondre.

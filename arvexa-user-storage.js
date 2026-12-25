@@ -21,6 +21,16 @@ GARANTIES (demandes explicites de la mission) :
   2. PAS D'IDENTITÉ CONFIRMÉE → PAS DE DONNÉES PERSONNELLES : get() renvoie
      la valeur par défaut tant qu'aucun uid actif n'est connu (les pages
      attendent la confirmation de l'identité avant d'afficher le personnel).
+     ✅ REVUE v1.1 : l'identité vient EXCLUSIVEMENT de « arvexa_sync_active_uid »
+     (posé après la confirmation Firebase Auth) — jamais de « arvexa_session »
+     ni de « arvexa_last_uid », qui ne prouvent rien après une déconnexion ou
+     un changement de compte. Un utilisateur déconnecté ne peut donc lire
+     aucun cache personnel ; les espaces « clé@uid » des autres comptes
+     restent intacts (rien n'est détruit).
+  2b. ✅ REVUE v1.1 — RÉPONSES TARDIVES : sessionToken()/isCurrentSession()
+     permettent aux pages de capturer l'identité au départ d'une requête et
+     de l'abandonner si le compte a changé pendant l'aller-retour réseau
+     (la réponse de A ne touche jamais les caches ni l'interface de B).
   3. INVALIDATION AU CHANGEMENT DE COMPTE : un garde léger (300 ms + pageshow
      + focus) détecte le changement du uid actif (posé par arvexa-sync.js via
      « arvexa_sync_active_uid »), émet l'événement « arvexa-user-switch » et
@@ -35,24 +45,26 @@ Lecture aussi possible par les pages pour un cache éphémère : sget/sset
 (function (root) {
   'use strict';
 
-  var ACTIVE_KEY = 'arvexa_sync_active_uid'; // posé par arvexa-sync.js (login/logout)
-  var SESSION_KEY = 'arvexa_session';        // {uid, firstName, …} posé au login
-  var LAST_KEY = 'arvexa_last_uid';          // dernier uid vu sur l'appareil
+  var ACTIVE_KEY = 'arvexa_sync_active_uid'; // posé par arvexa-sync.js à la CONFIRMATION
+                                             // Firebase Auth (handleLogin) et retiré/nullé
+                                             // à la déconnexion (handleLogout + logout UI).
+  // ✅ REVUE — AUTORITÉ UNIQUE DE L'IDENTITÉ : « arvexa_sync_active_uid » est
+  // la seule source que ce module accepte. Elle n'est écrite qu'après la
+  // confirmation de l'identité Firebase par le cycle de vie du sync.
+  // « arvexa_session » est un simple cache local et « arvexa_last_uid » le
+  // dernier compte vu sur l'appareil : AUCUNE des deux n'est une preuve
+  // d'identité — un utilisateur déconnecté (ou après un changement de
+  // compte) doit être traité comme NON identifié, jamais comme le
+  // propriétaire de l'ancien cache. Les espaces scoppés « clé@uid » des
+  // autres comptes restent en place (rien n'est détruit) : ils ne sont
+  // simplement JAMAIS servis sans identité confirmée.
 
-  // ── uid du compte actif (le plus fiable disponible) ──
+  // ── uid du compte Firebase EFFECTIVEMENT authentifié (ou null) ──
   function uid() {
     try {
       var v = root.localStorage.getItem(ACTIVE_KEY);
       if (v && typeof v === 'string' && v !== 'null' && v !== 'undefined') return v;
     } catch (e) {}
-    try {
-      var sess = JSON.parse(root.localStorage.getItem(SESSION_KEY) || 'null');
-      if (sess && sess.uid) return sess.uid;
-    } catch (e2) {}
-    try {
-      var last = root.localStorage.getItem(LAST_KEY);
-      if (last) return last;
-    } catch (e3) {}
     return null;
   }
 
@@ -169,6 +181,19 @@ Lecture aussi possible par les pages pour un cache éphémère : sget/sset
     } catch (e3) {}
   }
 
+  // ── REVUE — JETONS DE SESSION POUR LES OPÉRATIONS ASYNCHRONES ──
+  // Capturer le uid AU DÉPART d'une requête réseau et vérifier à l'ARRIVÉE :
+  // si le compte a changé entre-temps, la réponse appartient à l'ANCIENNE
+  // session et ne doit jamais modifier l'interface, le cache ou les données
+  // du nouveau compte. Usage :
+  //   const tok = ArvexaUserStore.sessionToken();
+  //   const data = await fetch(...);
+  //   if (!ArvexaUserStore.isCurrentSession(tok)) return; // réponse périmée
+  function sessionToken() { return uid(); }
+  function isCurrentSession(token) {
+    return Boolean(token) && token === uid();
+  }
+
   // ── DÉTECTION DU CHANGEMENT DE COMPTE ──
   var listeners = [];
   var currentId = null;
@@ -213,7 +238,9 @@ Lecture aussi possible par les pages pour un cache éphémère : sget/sset
     get: get, set: set, remove: remove,
     sget: sget, sset: sset, sremove: sremove,
     onSwitch: onSwitch,
-    version: '1.0'
+    sessionToken: sessionToken,           // ✅ revue — garde anti-réponse-tardive
+    isCurrentSession: isCurrentSession,   // ✅ revue — vérifie un jeton capturé
+    version: '1.1'
   };
 
   // ✅ testabilité (tests/five-issues.test.js) : injecter des stockages factices

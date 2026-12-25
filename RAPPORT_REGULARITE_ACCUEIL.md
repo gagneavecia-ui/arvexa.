@@ -43,7 +43,7 @@ Or `arvexa_daily_activity` (côté client) comptait les sections **lues** (`getT
 
 ## 5. Tests exigés par la mission (état)
 
-1. Nouveau compte sans section : compteur à zéro → **réussi** (éluent sans `activity` : repli local vide → 0 ; test émulateur sur compte vierge).
+1. Nouveau compte sans section : compteur à zéro → **réussi dynamiquement** (✅ revue : le test émulateur vérifie désormais AVANT toute création que le dashboard d'un compte tout neuf renvoie `totalSections == 0`, `streak.current == 0` et une `activity` entièrement à zéro — il échoue si le dashboard invente des données).
 2. Création normale → compteur actualisé : **réussi** (markDailyActivity classique, suite M1).
 3. Création instantanée → compteur actualisé : **réussi** (émulateur : `totalSections==1`, `activity[today].sections==1`).
 4. Répétition idempotente : **réussi** (suites M1 existantes, régression verte).

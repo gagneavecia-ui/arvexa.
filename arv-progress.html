@@ -8,7 +8,6 @@
 <script src="theme.js"></script>
   <script src="arvexa-spa.js"></script><!-- ✅ v8.77a — navigation SPA sans chargement --><script src="arvexa-loading-cap.js" defer></script><script src="arvexa-loader.js" defer></script><script src="wake-lock.js"></script><script src="arvexa-sidebar.js" defer></script><!-- ✅ v8.62a — menu latéral unifié (barre du haut identique partout) --><script src="arvexa-i18n.js" defer></script>
 <script src="arvx-ai.js" defer></script><!-- ✅ v8.38 — kit IA (OCR photos, pages PDF) pour le bouton Ajouter -->
-<script src="arvexa-user-storage.js" defer></script><!-- ✅ mission CORR 2 — isolation des données locales PAR COMPTE -->
 <script src="arvexa-sync.js" defer></script><!-- ✅ v8.0 sync Firebase des progressions (par compte) -->
 <script src="arvexa-streak.js" defer></script><!-- ✅ v8.91 — série 🔥 TEMPS RÉEL (flamme Snapchat du tableau de bord) -->
 <title>ARVEXA — Résumé</title>
@@ -120,7 +119,17 @@ button:disabled { cursor: not-allowed; opacity: 0.55; }
 .header-left { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1; }
 
 /* ✅ v8.62a — barre du haut unifiée : bouton menu ☰ (même style que le back) */
-/* ✅ correction mission 6 — styles du bouton burger retirés avec le bouton */
+.menu-toggle {
+  display: flex; align-items: center; justify-content: center;
+  width: 36px; height: 36px; border-radius: 10px;
+  border: 1px solid rgba(var(--rgb-soft), 0.05); background: transparent;
+  color: var(--text-dim); transition: var(--transition); font-size: 14px; flex-shrink: 0;
+}
+
+.menu-toggle:hover {
+  border-color: rgba(184, 134, 11, 0.14);
+  color: var(--text-light);
+}
 
 .back-btn {
   display: flex; align-items: center; justify-content: center;
@@ -2463,6 +2472,7 @@ main, .content-section, .block, .part, .qa-item, .qcm-item, .formula-block,
 
   .back-btn { width: 34px; height: 34px; font-size: 13px; }
 
+  .menu-toggle { width: 34px; height: 34px; font-size: 13px; }
 
   .page-title { font-size: 14px; }
 
@@ -3765,9 +3775,9 @@ select:focus-visible,
 
 <header class="header">
   <div class="header-left">
-    <!-- ✅ correction mission 6 — bouton « Menu » supprimé de la page Résumé
-       (l'audit visait arv.html, la mission 5 avait corrigé la mauvaise page).
-       Le bouton « Retour » est conservé. -->
+    <button class="menu-toggle" id="menuToggle" aria-label="Ouvrir le menu" aria-expanded="false" aria-controls="arvxSidebar">
+      <i class="fas fa-bars"></i>
+    </button>
     <button class="back-btn hidden" id="backBtn" aria-label="Retour">
       <i class="fas fa-arrow-left"></i>
     </button>
@@ -4731,9 +4741,7 @@ function renderTodaySessions() {
 const DASH_CACHE_KEY = 'arvexa_dash_cache_v1';
 function dashCacheRead() {
   try {
-    /* ✅ mission CORR 2 — cache scoppé par compte (propriété vérifiée à
-       chaque lecture ; un compte entrant ne lit jamais le cache d'un autre). */
-    const v = (window.ArvexaUserStore ? ArvexaUserStore.get(DASH_CACHE_KEY, null) : JSON.parse(localStorage.getItem(DASH_CACHE_KEY) || 'null'));
+    const v = JSON.parse(localStorage.getItem(DASH_CACHE_KEY) || 'null');
     if (!(v && typeof v === 'object')) return null;
     /* ✅ v8.63a — GARDE ANTI-CROISEMENT : un cache d'un AUTRE compte n'est
        jamais adopté (réalisations = Firebase uniquement). */
@@ -4966,7 +4974,7 @@ async function buildDashboardClient(uid) {
   let prev = null;
   try {
     const c = dashCacheRead();
-    if (c && c._uid === uid) prev = c; /* ✅ mission CORR 2 — durci : cache sans propriétaire = jamais adopté */
+    if (c && (!c._uid || c._uid === uid)) prev = c;
   } catch (e) {}
   return {
     success: true,
@@ -4987,7 +4995,7 @@ async function renderNotebooksView() {
   const el = $('view-notebooks');
   // ✅ M1 — drapeau frais : posé par la création (même session de page) OU
   // retrouvé dans sessionStorage (après rechargement) → lecture sans cache.
-  try { if (!__dashFreshNeeded && ArvexaUserStore.sget('arvexa_dash_fresh_at', null)) __dashFreshNeeded = true; } catch (e0) {}
+  try { if (!__dashFreshNeeded && sessionStorage.getItem('arvexa_dash_fresh_at')) __dashFreshNeeded = true; } catch (e0) {}
   // ✅ M1 — juste après une création instantanée : PAS de peinture du cache
   // local (il ne contient pas encore la nouvelle section) → la lecture serveur
   // est faite SANS cache (noCache:true) puis peinte. Navigations ordinaires :
@@ -5005,7 +5013,7 @@ async function renderNotebooksView() {
     data = await callApi('getDashboard', __dashFreshNeeded ? { noCache: true } : {});
     if (__dashFreshNeeded) {
       __dashFreshNeeded = false;
-      try { ArvexaUserStore.sremove('arvexa_dash_fresh_at'); } catch (e0) {}
+      try { sessionStorage.removeItem('arvexa_dash_fresh_at'); } catch (e0) {}
     }
   } catch (err) {
     try { if (window.ARVSkel) ARVSkel.settled('dashboard'); } catch (e) {}
@@ -7126,39 +7134,6 @@ async function acExtractPdfText(file, onProgress, pages) {
   };
 }
 
-/* ✅ mission 6 (C3/C4) — PIPELINE OCR CÔTÉ CLIENT : un identifiant stable
-   pour TOUT le job (photo, PDF multipages), conservé en sessionStorage pour
-   survivre à une actualisation pendant le traitement. Chaque lot transmet
-   le MÊME pipelineId → le SERVEUR crée la réservation, avance les statuts
-   et ne débite qu'UNE fois (idempotent). Le client signale la fin du job
-   (done/abandoned) : la décision de statut et de remboursement reste
-   SERVEUR (état réel des lots constaté à chaque appel). */
-function acGetOcrPipelineId() {
-  if (window.__acLastOcrPipelineId) return String(window.__acLastOcrPipelineId);
-  try { return window.sessionStorage.getItem('arvexa_ocr_pipeline') || ''; } catch (e) { return ''; }
-}
-function acBeginOcrPipeline() {
-  try {
-    let pid = window.sessionStorage.getItem('arvexa_ocr_pipeline');
-    if (!pid) {
-      pid = 'ocr-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
-      window.sessionStorage.setItem('arvexa_ocr_pipeline', pid);
-    }
-    window.__acLastOcrPipelineId = pid;
-    return pid;
-  } catch (e) {
-    window.__acLastOcrPipelineId = window.__acLastOcrPipelineId || ('ocr-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10));
-    return window.__acLastOcrPipelineId;
-  }
-}
-function acEndOcrPipeline(outcome) {
-  const pid = acGetOcrPipelineId();
-  if (!pid || !window.ARVX_AI) return;
-  window.__acLastOcrPipelineId = pid;
-  try { window.ARVX_AI.ask('ocr-state', { pipelineId: pid, outcome: outcome }).catch(function () {}); } catch (e) {}
-  try { window.sessionStorage.removeItem('arvexa_ocr_pipeline'); } catch (e) {}
-}
-
 // OCR par lots de ≤ 2 images via /api/arv?kit=1
 // ✅ v8.42 — PHOTOS DE CAHIER (demande propriétaire : « Lisa n'arrive pas à
 // extraire les éléments sur une image, des photos de mon cahier ») : lots de
@@ -7169,27 +7144,10 @@ function acEndOcrPipeline(outcome) {
 // onProgress(done, total, partialText) → après chaque lot fini (+ texte
 // partiel accumulé pour la file) ; onBatchStart(b, total) → label seulement.
 async function acOcrImages(images, onProgress, onBatchStart) {
-  /* ✅ mission 6 — fin de pipeline tracée par le SERVEUR : succès → done,
-     échec/annulation → abandoned (le remboursement n'a lieu que si AUCUN
-     lot n'a été servi — décision serveur, pas client). */
-  try {
-    const text = await acOcrImagesInner(images, onProgress, onBatchStart);
-    acEndOcrPipeline('done');
-    return text;
-  } catch (e) {
-    acEndOcrPipeline('abandoned');
-    throw e;
-  }
-}
-async function acOcrImagesInner(images, onProgress, onBatchStart) {
   const batches = [];
   for (let i = 0; i < images.length; i += 2) batches.push(images.slice(i, i + 2));
   const askOnce = async (imgs) => {
-    /* ✅ mission 6 — le MÊME pipelineId pour tous les lots (1 seule
-       facturation par demande) + partsExpected pour la réservation serveur */
-    const pipelineId = acBeginOcrPipeline();
-    const partsExpected = Math.ceil((Array.isArray(images) ? images.length : 0) / 2) || 1;
-    const r = await window.ARVX_AI.ask('image', { mode: 'ocr', images: imgs, pipelineId: pipelineId, partsExpected: partsExpected });
+    const r = await window.ARVX_AI.ask('image', { mode: 'ocr', images: imgs });
     return String(r?.data?.text || '').trim();
   };
   /* ✅ v10.21 — INDICATEUR DE VIE (cause « ça reste bloqué » : la cascade
@@ -8870,9 +8828,7 @@ function openAddCourseModal(context) {
         rawInput,
         source: acSourceKind,
         opId
-      }, (acSourceKind === 'photos' || acSourceKind === 'pdf-scan') && acGetOcrPipelineId()
-        ? { pipelineId: acGetOcrPipelineId() } /* ✅ mission 6 — le serveur vérifie le pipeline (jamais le champ client) */
-        : {}, isSectionCtx ? { subject: submitCtx.subject, chapterId: submitCtx.chapterId } : {});
+      }, isSectionCtx ? { subject: submitCtx.subject, chapterId: submitCtx.chapterId } : {});
       const submitOnce = () => callApi('quickAddSection', acSubmitParams, 1, false, { keepalive: true });
       result = await submitOnce().catch(async (firstErr) => {
         const st = firstErr && firstErr.status;
@@ -8914,7 +8870,7 @@ function openAddCourseModal(context) {
          sessionStorage). La prochaine lecture du cahier et le prochain
          paintDashboard appellent getDashboard avec noCache:true — le cache
          mémoire 120 s du serveur ne peut plus masquer la création. */
-      try { ArvexaUserStore.sset('arvexa_dash_fresh_at', Date.now()); } catch (e0) {}
+      try { sessionStorage.setItem('arvexa_dash_fresh_at', String(Date.now())); } catch (e0) {}
       __dashFreshNeeded = true;
       try { if (window.ARVEXA_STREAK && ARVEXA_STREAK.mark) ARVEXA_STREAK.mark(); } catch (e) {} /* ✅ v8.91 — un vrai travail = la série flambe */
       try { refreshStatStreakLive(); } catch (e) {} /* ✅ v8.91 — la flamme du tableau de bord s'allume à l'instant */
@@ -9323,8 +9279,8 @@ requireAuth({
       if (!state.userData) {
         let seed = null;
         try {
-          const cached = ArvexaUserStore.get('arvexa_user_data', null);
-          if (cached && (!cached._uid || cached._uid === user.uid)) seed = cached; /* ✅ CORR 2 : le cache est déjà scoppé par compte */
+          const cached = JSON.parse(localStorage.getItem('arvexa_user_data') || 'null');
+          if (cached && (!cached._uid || cached._uid === user.uid)) seed = cached;
         } catch (e) {}
         if (!seed || !seed.firstName) {
           try {
@@ -9351,17 +9307,13 @@ requireAuth({
     // l'accueil si c'est la vue courante (nom affiché, éléments Premium).
     try {
       docSWR(doc(db, 'users', user.uid), (snap) => {
-        /* ✅ revue — emission tardive : si le compte actif a changé depuis la
-           création du listener, cette donnée appartient à l'ANCIENNE session →
-           ni l'état ni le cache ne sont touchés. */
-        if (window.ArvexaUserStore && !ArvexaUserStore.isCurrentSession(user.uid)) return;
         state.userData = snap.data();
         // ✅ v8.57a — re-cache local : le prochain chargement peint le nom
         // instantanément même si Firestore est lent à répondre.
         try {
-          ArvexaUserStore.set('arvexa_user_data',
+          localStorage.setItem('arvexa_user_data', JSON.stringify(
             Object.assign({}, snap.data(), { _uid: user.uid, _cachedAt: Date.now() })
-          );
+          ));
         } catch (e) {}
         state.isPremium = isPremiumUser(state.userData);
         // ✅ v8.89 — sème le stock de crédits partagé (l'affichage du solde

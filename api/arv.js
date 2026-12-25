@@ -21,7 +21,7 @@ const MAX_HISTORY_MESSAGES = 10;
 // le serveur consomme automatiquement 1 crédit au lieu de bloquer l'élève.
 // ✅ v8.77a — refundCredits : un paquet de flash cards débité puis échoué est
 // recrédité (l'élève ne perd jamais une requête payée à cause d'une panne IA).
-const { COSTS, consumeCredits, refundCredits, traceRefundFailure } = require('./_credits');
+const { COSTS, consumeCredits, refundCredits } = require('./_credits');
 
 /* ✅ v8.54a — VISION : images jointes au chat (« capable d'envoyer des
    images pour qu'il puisse analyser ces images »). Même cascade éprouvée
@@ -593,11 +593,9 @@ function getProviders() {
   ].filter(Boolean);
 }
 
-async function callProvider(provider, messages, maxTokens = 1200, timeoutMs) {
+async function callProvider(provider, messages, maxTokens = 1200) {
   const controller = new AbortController();
-  /* ✅ mission 6 (C7) — l'appel consomme le budget de l'échéance globale :
-     capé à 25 s et jamais plus long que le temps réellement restant. */
-  const timeout = setTimeout(() => controller.abort(), Math.max(500, Math.min(25000, Number(timeoutMs) || 25000)));
+  const timeout = setTimeout(() => controller.abort(), 25000);
 
   try {
     const body = {
@@ -644,27 +642,16 @@ async function callProvider(provider, messages, maxTokens = 1200, timeoutMs) {
   }
 }
 
-async function generateWithFallback(messages, deadline) {
+async function generateWithFallback(messages) {
   const providers = getProviders();
   if (!providers.length) throw new Error('provider_missing');
 
   const errors = [];
 
   for (const provider of providers) {
-    /* ✅ mission 6 (C7) — ÉCHÉANCE GLOBALE : on ne démarre PAS un nouveau
-       fournisseur si le temps disponible ne permet plus de le terminer
-       proprement — il reste TOUJOURS ≥ reserveMs pour Firestore, les
-       remboursements et la réponse HTTP (la fonction Vercel n'est plus tuée
-       avant le remboursement). La cascade est conservée ; un fournisseur
-       secondaire peut réussir tant que le budget le permet. */
-    if (deadline && !deadline.canStartNext()) {
-      errors.push(`${provider.name}: échéance globale (budget IA restant ${deadline.usable()}ms + réserve ${deadline.reserveMs}ms) — fournisseur non démarré`);
-      continue;
-    }
-    const callBudget = deadline ? deadline.budgetForNext() : undefined;
     try {
-      console.log(`[ARV] Tentative ${provider.name} (budget ${callBudget ? Math.round(callBudget) + 'ms' : 'défaut'})...`);
-      const reply = await callProvider(provider, messages, 1200, callBudget);
+      console.log(`[ARV] Tentative ${provider.name}...`);
+      const reply = await callProvider(provider, messages);
       if (reply && reply.length > 0) {
         console.log(`[ARV] ✅ ${provider.name} a répondu`);
         return { reply, provider: provider.name };
@@ -749,40 +736,7 @@ async function loadRecentMessages(uid, conversationId, limit = MAX_HISTORY_MESSA
 // ────────────────────────────────────────────────────────────────
 // HANDLER
 // ────────────────────────────────────────────────────────────────
-/* ✅ mission 6 (C8) — VALIDATION DE QUALITÉ CÔTÉ SERVEUR : le contrat de
-   génération flash cards (8 à 12 cartes, chaque carte a une question et une
-   réponse) est vérifié ICI, AVANT de déclarer la génération réussie et de
-   renvoyer 200. Le client garde sa validation en second rideau, mais il ne
-   doit plus être le seul : une réponse vide, malformée, trop courte (1 ou 7
-   cartes), avec des cartes sans question ou sans réponse est REFUSÉE — la
-   génération est retentée une fois (rappel de format) puis remboursée
-   (aucun crédit brûlé par un résultat inutilisable). */
-function parseFlashCardsReply(reply) {
-  const text = String(reply || '');
-  if (!text.trim()) return { valid: false, reason: 'reponse_vide' };
-  const chunks = text.split(/(?:\u{1F0CF})?\s*CARTE\s*\d+/u);
-  const cards = [];
-  for (const ch of chunks) {
-    const f = ch.match(/FRONT:\s*([\s\S]*?)(?=\n?\s*BACK:|$)/i);
-    const b = ch.match(/BACK:\s*([\s\S]*?)(?=\n\s*(?:\u{1F0CF})?\s*CARTE\s*\d+|$)/u);
-    if (!f || !b) continue;
-    const front = String(f[1] || '').trim();
-    const back = String(b[1] || '').trim();
-    if (!front || !back) continue; /* sans question ou sans réponse → rejetée */
-    cards.push({ front: front, back: back });
-  }
-  if (!cards.length) return { valid: false, reason: 'format_inutilisable', cards: cards };
-  if (cards.length < 8) return { valid: false, reason: 'trop_peu_de_cartes(' + cards.length + ')', cards: cards };
-  if (cards.length > 12) return { valid: false, reason: 'trop_de_cartes(' + cards.length + ')', cards: cards };
-  return { valid: true, cards: cards, count: cards.length };
-}
-
 module.exports = async function handler(request, response) {
-  /* ✅ mission 6 (C7) — ÉCHÉANCE GLOBALE du parcours IA : budget 50 s pour
-     une fonction maxDuration 60 (8 s réservés à Firestore, aux
-     remboursements et à la réponse). Partagée par TOUS les parcours du
-     handler (objectif, chat, flash cards) — une requête = un budget. */
-  const aiDeadline = require('./_ai_deadline').createAiDeadline({ totalMs: 50000, reserveMs: 8000, perCallMaxMs: 25000, minUsableMs: 4000 });
   // ✅ v8.37 — IA ARVX (images/documents/chat) : le kit appelle
   // /api/arv?kit=1 ; on délègue au handler du kit (limité à 12 fonctions
   // sur le plan Hobby, donc une seule fonction pour les deux IA).
@@ -805,81 +759,14 @@ module.exports = async function handler(request, response) {
     }
     const kitTask = request.body && request.body.task ? String(request.body.task) : 'chat';
     const kitPage = kitTask === 'chat' ? 'chat' : 'resume'; // OCR image/document → réserve « resume »
-    /* ✅ MISSION SÉCURITÉ FINANCIÈRE — PIPELINE OCR : l'identifiant est
-       fourni par le client MAIS la réservation et le DÉBIT sont UNE SEULE
-       transaction serveur (reserveWithDebit) : un pipeline facturable
-       n'existe QUE si le débit est confirmé dans la même transaction (ou en
-       Premium, sans débit ni remboursement possible). Ordre correct :
-       authentification (faite plus haut) → validation de l'identifiant →
-       propriété/ouverture du pipeline → Premium/solde → débit + réservation
-       atomiques → IA → traçage du lot réel → remboursement selon le ledger
-       serveur uniquement. Aucun indicateur du navigateur n'est cru
-       (« pipelineOcrBilled » n'existe pas côté serveur). Un PDF de N pages =
-       N lots partageant le MÊME pipelineId et le MÊME débit (journal
-       « consume:ocr:{id} », déjà présent → replay sans nouveau décrément). */
-    const ocrPipelines = require('./_ocr_pipeline');
-    const kitPipelineId = String((request.body && request.body.pipelineId) || '');
-    const useOcrPipeline = ocrPipelines.isValidPipelineId(kitPipelineId);
-
-    /* Signal de fin de pipeline (aucun coût, aucune IA) : la machine à états
-       du SERVEUR décide — statut réel du pipeline et preuve de débit au
-       journal, jamais l'indicateur du navigateur. */
-    if (kitTask === 'ocr-state') {
-      if (!useOcrPipeline) return jsonError(response, 400, 'Identifiant de pipeline invalide.', 'PIPELINE_INVALID');
-      const outcome = String((request.body && request.body.outcome) || '') === 'done' ? 'done' : 'abandoned';
-      const fin = await ocrPipelines.finishOcrPipeline(getAdminServices().db, kitUser.uid, kitPipelineId, outcome);
-      if (!fin.ok) return jsonError(response, 409, 'Pipeline OCR non traitable.', fin.code || 'PIPELINE_ERROR');
-      return response.status(200).json({ ok: true, task: 'ocr-state', pipeline: kitPipelineId, status: fin.status });
-    }
-
     let kitCredit;
     try {
-      if (useOcrPipeline) {
-        /* ✅ débit + réservation atomiques : NO_CREDITS → AUCUN pipeline
-           facturable créé (429) ; propriété d'un autre compte ou pipeline
-           fermé → 409. Le doc pipeline enregistre uid, identifiant, coût,
-           page, mode de facturation, statut du débit et les informations de
-           reprise (billedReqId, fromPage/fromGlobal). */
-        const reserved = await ocrPipelines.reserveWithDebit(
-          getAdminServices().db,
-          kitUser.uid,
-          kitPipelineId,
-          {
-            cost: kitPage === 'chat' ? COSTS.chat : COSTS.resume,
-            page: kitPage,
-            partsExpected: (request.body && request.body.partsExpected) || 1
-          }
-        );
-        if (!reserved.ok) {
-          if (reserved.code === 'NO_CREDITS') {
-            return response.status(429).json({
-              success: false,
-              error: 'Plus de requêtes Chat ARV. Recharge tes crédits ⚡ dans la Marketplace ou passe Premium.',
-              code: 'ARV_LIMIT_REACHED',
-              creditsRemaining: reserved.remaining || 0
-            });
-          }
-          return jsonError(response, 409, 'Pipeline OCR non réutilisable — relance une nouvelle extraction.', reserved.code || 'PIPELINE_ERROR');
-        }
-        kitCredit = {
-          allowed: true,
-          mode: reserved.billing.mode === 'premium' ? 'premium' : 'credits',
-          reqId: reserved.billing.reqId,
-          fromPage: reserved.billing.fromPage,
-          fromGlobal: reserved.billing.fromGlobal,
-          remaining: null,
-          pipeline: kitPipelineId,
-          billingMode: reserved.billing.mode
-        };
-      } else {
-        kitCredit = await consumeCredits(
-          getAdminServices().db,
-          kitUser.uid,
-          kitPage === 'chat' ? COSTS.chat : COSTS.resume,
-          kitPage,
-          { reqId: 'kit:' + kitUser.uid.slice(0, 8) + ':' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8), reason: 'kit_' + kitPage }
-        );
-      }
+      kitCredit = await consumeCredits(
+        getAdminServices().db,
+        kitUser.uid,
+        kitPage === 'chat' ? COSTS.chat : COSTS.resume,
+        kitPage
+      );
     } catch (creditError) {
       console.error('ARV kit credits error:', creditError.message);
       return jsonError(response, 503, 'Vérification des crédits temporairement indisponible.');
@@ -899,39 +786,16 @@ module.exports = async function handler(request, response) {
     const kitHandler = require('../_shared/arvx-ai-handler.js');
     const kitRefund = async () => {
       if (kitCredit.mode === 'premium') return;
-      if (useOcrPipeline) {
-        /* ✅ mission 6 — en mode pipeline, le débit est PARTAGÉ par tous les
-           lots : l'échec d'un lot est tracé SERVEUR (partsFailed) mais ne
-           rembourse RIEN tout seul. La fin du pipeline (ocr-state) décide du
-           remboursement — uniquement si aucun lot n'a été servi (constat
-           serveur). Aucun crédit perdu, aucun crédit créé artificiellement. */
-        console.warn('[ARV kit] lot échoué sur le pipeline ' + kitPipelineId + ' — état tracé, remboursement décidé à la fin du pipeline');
-        await ocrPipelines.markOcrPipeline(getAdminServices().db, kitUser.uid, kitPipelineId, { failed: true });
-        return;
-      }
-      const refundArgs = {
-        reqId: kitCredit.reqId || null,
-        fromPage: kitCredit.fromPage,
-        fromGlobal: kitCredit.fromGlobal,
-        reason: 'kit_failed'
-      };
       try {
-        await refundCredits(getAdminServices().db, kitUser.uid, kitPage === 'chat' ? COSTS.chat : COSTS.resume, kitPage, refundArgs);
+        await refundCredits(getAdminServices().db, kitUser.uid, kitPage === 'chat' ? COSTS.chat : COSTS.resume, kitPage);
         console.log('[ARV kit] échec kit → crédit remboursé (réserve', kitPage + ')');
       } catch (refundErr) {
         console.error('[ARV kit] remboursement impossible:', refundErr.message);
-        // ✅ mission — jamais silencieux : trace persistée pour récupération
-        await traceRefundFailure(getAdminServices().db, kitUser.uid, {
-          page: kitPage, amount: kitPage === 'chat' ? COSTS.chat : COSTS.resume,
-          fromPage: kitCredit.fromPage, fromGlobal: kitCredit.fromGlobal,
-          reqId: kitCredit.reqId, reason: 'kit_failed', error: refundErr.message
-        });
       }
     };
     try {
       await kitHandler(request, response);
       if (response.statusCode !== 200) await kitRefund();
-      else if (useOcrPipeline) await ocrPipelines.markOcrPipeline(getAdminServices().db, kitUser.uid, kitPipelineId, { failed: false }); /* ✅ mission 6 — lot servi : état tracé serveur */
     } catch (kitError) {
       console.error('ARV kit handler error:', kitError.message);
       await kitRefund();
@@ -1036,7 +900,7 @@ module.exports = async function handler(request, response) {
       const result = await generateWithFallback([
         { role: 'system', content: objectifSys },
         { role: 'user', content: 'Niveau de l\u2019\u00e9l\u00e8ve : ' + niveau }
-      ], aiDeadline);
+      ]);
       let objectif = String(result.reply || '').trim();
       // Nettoyage : une seule ligne, sans guillemets ni préfixe « Objectif : »
       objectif = objectif.split('\n')[0]
@@ -1077,10 +941,6 @@ module.exports = async function handler(request, response) {
   }
 
   const uid = user.uid;
-  // ✅ mission — identifiant de requête : relie le débit et son éventuel
-  // remboursement (ledger users/{uid}/credit_ledger) → un même échec ne peut
-  // jamais produire deux remboursements, même en cas de double branche.
-  const creditReqId = uid.slice(0, 8) + ':' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 
   // ═══ Réservation du quota ═══
   let reservation;
@@ -1093,7 +953,7 @@ module.exports = async function handler(request, response) {
       const userSnap = await getAdminServices().db.collection('users').doc(uid).get();
       flashPremium = isPremiumUser(userSnap.data() || {});
       if (!flashPremium) {
-        flashResult = await consumeCredits(getAdminServices().db, uid, COSTS.flash, 'flash', { reqId: creditReqId + ':flash', reason: 'flash_generation' });
+        flashResult = await consumeCredits(getAdminServices().db, uid, COSTS.flash, 'flash');
       }
     } catch (creditError) {
       console.error('ARV flash credits error:', creditError.message);
@@ -1116,9 +976,7 @@ module.exports = async function handler(request, response) {
       remaining: null,
       usageDate: null,
       flashMode: true,
-      flashRemaining: flashPremium ? null : (flashResult ? flashResult.remaining : null),
-      // ✅ mission — poches réellement débitées (pour un remboursement exact)
-      flashCredit: flashResult && flashResult.allowed ? { fromPage: flashResult.fromPage, fromGlobal: flashResult.fromGlobal, reqId: flashResult.reqId } : null
+      flashRemaining: flashPremium ? null : (flashResult ? flashResult.remaining : null)
     };
   } else {
     try {
@@ -1134,13 +992,11 @@ module.exports = async function handler(request, response) {
         try {
           // ⚡ v8.64a — CRÉDITS PAR PAGE : la discussion consomme la réserve « chat »
           // (aiCreditsChat) d'abord, puis l'ancienne réserve globale héritée.
-          const creditResult = await consumeCredits(getAdminServices().db, uid, COSTS.chat, 'chat', { reqId: creditReqId + ':chat', reason: 'chat_message' });
+          const creditResult = await consumeCredits(getAdminServices().db, uid, COSTS.chat, 'chat');
           if (creditResult.allowed) {
             reservation.limitReached = false;
             reservation.creditMode = true;
             reservation.creditRemaining = creditResult.remaining;
-            // ✅ mission — poches réellement débitées (pour un remboursement exact)
-            reservation.chatCredit = { fromPage: creditResult.fromPage, fromGlobal: creditResult.fromGlobal, reqId: creditResult.reqId };
           }
         } catch (creditError) {
           console.error('ARV credits error:', creditError.message);
@@ -1213,36 +1069,12 @@ module.exports = async function handler(request, response) {
         reply = await generateVisionReply(messages, images);
       } catch (visionError) {
         console.warn('ARV vision failed, repli texte :', visionError.message);
-        const textOnly = await generateWithFallback(messages, aiDeadline);
+        const textOnly = await generateWithFallback(messages);
         reply = textOnly.reply;
       }
     } else {
-      const result = await generateWithFallback(messages, aiDeadline);
+      const result = await generateWithFallback(messages);
       reply = result.reply;
-    }
-
-    // ═══ ✅ mission 6 (C8) — VALIDATION FLASH CARDS (serveur) ═══
-    if (isFlashTask) {
-      let parsed = parseFlashCardsReply(reply);
-      if (!parsed.valid) {
-        /* une tentative de correction (rappel du format) avant le refus —
-           le crédit n'est PAS re-débité : un paquet = une facturation */
-        try {
-          const retry = await generateWithFallback(messages.concat([{
-            role: 'system',
-            content: 'Ta réponse précédente était inutilisable (' + parsed.reason + '). '
-              + 'Renvoie EXCLUSIVEMENT 8 à 12 flash cards au format demandé '
-              + '(\u{1F0CF} CARTE n / FRONT: question / BACK: réponse), sans aucun autre texte.'
-          }], aiDeadline));
-          const p2 = parseFlashCardsReply(retry.reply);
-          if (p2.valid) { reply = retry.reply; parsed = p2; }
-        } catch (retryError) {
-          console.warn('ARV flash retry failed:', retryError.message);
-        }
-      }
-      if (!parsed.valid) {
-        throw Object.assign(new Error('flash_invalid:' + parsed.reason), { code: 'FLASH_INVALID' });
-      }
     }
 
     // ═══ Persistance ═══
@@ -1290,55 +1122,16 @@ module.exports = async function handler(request, response) {
     /* ✅ v8.77a — paquet flash débité mais échoué → recrédité (jamais de perte) */
     if (reservation?.flashMode && !reservation?.premium) {
       try {
-        await refundCredits(getAdminServices().db, uid, COSTS.flash, 'flash', {
-          reqId: reservation.flashCredit ? reservation.flashCredit.reqId : null,
-          fromPage: reservation.flashCredit ? reservation.flashCredit.fromPage : undefined,
-          fromGlobal: reservation.flashCredit ? reservation.flashCredit.fromGlobal : undefined,
-          reason: 'flash_generation_failed'
-        });
-      } catch (refundErr) {
-        console.error('[ARV] remboursement flash impossible:', refundErr.message);
-        await traceRefundFailure(getAdminServices().db, uid, {
-          page: 'flash', amount: COSTS.flash,
-          fromPage: reservation.flashCredit ? reservation.flashCredit.fromPage : 0,
-          fromGlobal: reservation.flashCredit ? reservation.flashCredit.fromGlobal : 0,
-          reqId: reservation.flashCredit ? reservation.flashCredit.reqId : null,
-          reason: 'flash_generation_failed', error: refundErr.message
-        });
-      }
+        await refundCredits(getAdminServices().db, uid, COSTS.flash, 'flash');
+      } catch (_) {}
     }
     /* ✅ v10.20 — crédit « chat » débité (creditMode) puis échec IA → remboursé
        dans la même poche. Même règle que le flash : une génération qui échoue
        ne coûte rien (le message de repli n'est pas une génération). */
     if (reservation?.creditMode && !reservation?.premium) {
       try {
-        await refundCredits(getAdminServices().db, uid, COSTS.chat, 'chat', {
-          reqId: reservation.chatCredit ? reservation.chatCredit.reqId : null,
-          fromPage: reservation.chatCredit ? reservation.chatCredit.fromPage : undefined,
-          fromGlobal: reservation.chatCredit ? reservation.chatCredit.fromGlobal : undefined,
-          reason: 'chat_generation_failed'
-        });
-      } catch (refundErr) {
-        console.error('[ARV] remboursement chat impossible:', refundErr.message);
-        await traceRefundFailure(getAdminServices().db, uid, {
-          page: 'chat', amount: COSTS.chat,
-          fromPage: reservation.chatCredit ? reservation.chatCredit.fromPage : 0,
-          fromGlobal: reservation.chatCredit ? reservation.chatCredit.fromGlobal : 0,
-          reqId: reservation.chatCredit ? reservation.chatCredit.reqId : null,
-          reason: 'chat_generation_failed', error: refundErr.message
-        });
-      }
-    }
-
-    /* ✅ mission 6 (C8) — génération flash inutilisable : les remboursements
-       ci-dessus ont restitué le crédit (journalisé), et la réponse est une
-       ERREUR claire — jamais un « success:true » masquant un échec. */
-    if (error.code === 'FLASH_INVALID') {
-      return response.status(502).json({
-        success: false,
-        error: 'La génération des cartes a échoué — aucun crédit dépensé. Réessaie dans quelques instants.',
-        code: 'FLASH_INVALID'
-      });
+        await refundCredits(getAdminServices().db, uid, COSTS.chat, 'chat');
+      } catch (_) {}
     }
 
     // Fallback local
@@ -1361,4 +1154,3 @@ module.exports = async function handler(request, response) {
 // donc jamais exécutée au chargement → maxDuration retombait à 10 s).
 // 60 s : budget nécessaire aux chaînes IA (vision OpenRouter/Gemini/Groq).
 module.exports.config = { maxDuration: 60 };
-module.exports._parseFlashCardsReply = parseFlashCardsReply; /* ✅ mission 6 (C8) — testabilité du parseur (production inchangée) */

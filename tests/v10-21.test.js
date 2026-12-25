@@ -39,10 +39,7 @@ const guard = read('arvexa-session-guard.js');
   check('marqueur brouillon (analysisStatus draft + ocrBilled)', prog.includes("analysisStatus: 'draft'") && prog.includes('ocrBilled,'));
   check('complétion facturée UNIQUEMENT pour les brouillons', /const isDraft = s\.analysisStatus === 'draft'[\s\S]{0,220}reserveSectionQuota\(uid\)/.test(prog));
   check('échec IA sur brouillon → requête relâchée (remboursement)', /catch \(e\) \{[\s\S]{0,220}releaseSectionEntitlements\(uid, quota\)[\s\S]{0,60}throw e;/.test(prog));
-  /* ✅ mission 6 (C3) — la complétion d'un brouillon OCR est compensée SEULEMENT
-     via un pipeline OCR vérifié par le serveur (s.ocrPipelineId → compensateOcrPipeline) :
-     la source déclarée par le client ne prouve plus rien. */
-  check('compensation OCR à la complétion (pipeline OCR vérifié par le serveur)', /isDraft && s\.ocrPipelineId && quota && quota\.creditMode/.test(prog) && prog.includes('compensateOcrPipeline'));
+  check('compensation OCR à la complétion (photos / pdf-scan)', /isDraft && s\.ocrBilled === true && quota && quota\.creditMode/.test(prog));
   check('brouillon → analysisStatus done + titre IA', prog.includes("update.analysisStatus = 'done';") && prog.includes('update.title = clampStr(fresh.sectionTitle, 100)'));
   check('client : bouton « Terminer le résumé » + solde appliqué', page.includes('Terminer le résumé') && /completeSection[\s\S]{0,400}creditRemaining/.test(page));
   check('client : encart « Ajout instantané » dans la section', page.includes('Ajout instantané — ton cours est là'));

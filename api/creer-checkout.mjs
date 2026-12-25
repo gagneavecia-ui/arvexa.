@@ -173,30 +173,17 @@ export default async function handler(req, res) {
         if (!amount || amount <= 0 || amount > 1000000) {
           return res.status(400).json({ error: 'Produit mal configuré' });
         }
-        // ⚡ v8.64a — CRÉDITS PAR PAGE : la page cible du pack ('resume' | 'chat'
-        // | 'exam' | 'flash') vient du produit Firestore, jamais du client.
-        // null = réserve globale héritée (anciens packs Marketplace).
-        // ✅ mission FINALE — VALIDATION STRICTE alignée sur activateCheckout :
-        // absent ou explicitement null → réserve globale héritée (contrat
-        // historique conservé) ; toute valeur fournie INCONNUE (chaîne vide,
-        // page inconnue, nombre, objet) → REFUS « Produit mal configuré »
-        // (fail-closed AVANT encaissement) — jamais de conversion silencieuse
-        // en null. Pages identiques au catalogue serveur ci-dessus
-        // (CREDIT_PACKS) et aux réserves acceptées par l'activation.
-        const CHECKOUT_PAGES = ['resume', 'chat', 'exam', 'flash'];
-        if (product.creditPage !== undefined && product.creditPage !== null
-            && !CHECKOUT_PAGES.includes(product.creditPage)) {
-          console.error('🔴 Produit', productId, ': creditPage inconnu (', JSON.stringify(product.creditPage), ') — checkout refusé, pack dédié jamais converti en global.');
-          return res.status(400).json({ error: 'Produit mal configuré' });
-        }
         productInfo = {
           productId,
           title: String(product.title || 'Pack').substring(0, 80),
           credits: Math.max(1, Math.floor(Number(product.credits) || 0)),
           validityDays: Math.max(1, Math.floor(Number(product.validityDays) || 30)),
-          creditPage: (product.creditPage === undefined || product.creditPage === null)
-            ? null
-            : String(product.creditPage)
+          // ⚡ v8.64a — CRÉDITS PAR PAGE : la page cible du pack ('resume' | 'chat'
+          // | 'exam' | 'flash') vient du produit Firestore, jamais du client.
+          // null = réserve globale héritée (anciens packs Marketplace).
+          creditPage: ['resume', 'chat', 'exam', 'flash'].includes(String(product.creditPage || ''))
+            ? String(product.creditPage)
+            : null
         };
       }
     } else {

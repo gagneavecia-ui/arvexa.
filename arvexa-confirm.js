@@ -401,8 +401,7 @@
   }
 
   // ── Déconnexion standard : session nettoyée + redirection auth-choice.html
-  /* ✅ revue — « arvexa_sync_active_uid » est l'identité confirmée : une déconnexion délibérée la retire (le compte suivant part d'un état NON identifié). */
-  const SESSION_KEYS_LOCAL = ['arvexa_session', 'arvexa_user_data', 'arvexa_last_uid', 'arvexa_sync_active_uid'];
+  const SESSION_KEYS_LOCAL = ['arvexa_session', 'arvexa_user_data', 'arvexa_last_uid'];
   const SESSION_KEYS_SESSION = ['arvexa_session', 'redirectAfterLogin', 'redirectAfterAuth'];
 
   async function performStandardLogout() {

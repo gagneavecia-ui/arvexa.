@@ -23,11 +23,7 @@
 
 import { initializeApp, cert, getApps } from 'firebase-admin/app';
 import { getFirestore, FieldValue } from 'firebase-admin/firestore';
-/* ✅ mission RÉCUPÉRATION — isProcessingLockValid : MÊME définition du verrou
-   (lease) que claimPending (source unique dans _activation.mjs) — le rescan
-   ne déverrouille JAMAIS un checkout « processing » dont le verrou est
-   encore valide, et confie la reprise réelle à activateCheckout(). */
-import { activateCheckout, isProcessingLockValid } from './_activation.mjs';
+import { activateCheckout } from './_activation.mjs';
 import { notifyTelegramBestEffort } from './_telegram.mjs'; /* ✅ v8.69a — alertes rattrapage */
 
 const SASPAY_BASE = 'https://api.saspay.me/api/v1';
@@ -269,56 +265,20 @@ async function rescanPaiements(req, res) {
       /* ✅ v9.6 — le rescan couvre AUSSI les « creating » (doc écrit avant
          l'appel SasPay, mise à jour de session possiblement ratée) : aucun
          paiement ne peut rester orphelin faute d'avoir été balayé. */
-      /* ✅ mission RÉCUPÉRATION — le rescan couvre AUSSI les « processing » :
-         un crash du serveur APRÈS la réservation (statut « processing »)
-         mais AVANT la finalisation laissait auparavant le checkout bloqué
-         pour toujours (claimPending refusait tout « processing » et le
-         rescan ne balayait que pending/creating). Les « processing » à
-         verrou EXPIRÉ sont désormais détectés ici et la reprise réelle est
-         confiée à activateCheckout() / son verrou transactionnel — avec
-         l'idempotence grantId, un crédit déjà attribué avant le crash n'est
-         PAS rejoué. Les « processed »/« failed » ne sont JAMAIS balayés. */
-      .where('status', 'in', ['pending', 'creating', 'processing'])
+      .where('status', 'in', ['pending', 'creating'])
       .limit(RESCAN_MAX)
       .get();
 
     let activated = 0;
     let stillPending = 0;
     let failed = 0;
-    let stillProcessing = 0;
 
     for (const doc of pendingSnap.docs) {
+      const pending = doc.data();
       const ref = doc.id;
       try {
-        /* ✅ mission RÉCUPÉRATION — REVALIDATION juste avant toute activation :
-           le document peut avoir changé depuis la requête (webhook arrivé
-           entre-temps…). Seuls les statuts réellement éligibles poursuivent :
-           · « pending » / « creating » → éligibles (comportement historique —
-             le commentaire v9.6 prévoyait déjà le balayage des « creating »,
-             le contrôle frais les sautait par erreur : aligné ici) ;
-           · « processing » → repris UNIQUEMENT si le verrou (lease posé par
-             claimPending) est EXPIRÉ ; un verrou ENCORE VALIDE = un canal
-             actif possède le checkout → compté « stillProcessing » et
-             ignoré, JAMAIS déverrouillé prématurément ;
-           · tout autre statut (« processed », « failed », …) → ignoré.
-           La reprise réelle reste confiée à activateCheckout() : sa
-           claimPending() transactionnelle revalide ET reprend le verrou en
-           un seul bloc atomique (aucun contournement). */
         const fresh = await doc.ref.get();
-        if (!fresh.exists) { continue; }
-        const freshData = fresh.data() || {};
-        const freshStatus = String(freshData.status || '');
-        let eligible = (freshStatus === 'pending' || freshStatus === 'creating');
-        if (freshStatus === 'processing') {
-          if (isProcessingLockValid(freshData.claimedAt)) {
-            stillProcessing++;
-            continue;
-          }
-          eligible = true; /* verrou expiré → récupération autorisée */
-        }
-        if (!eligible) { continue; }
-        /* données FRAÎCHES utilisées pour la suite (session, montant, uid…) */
-        const pending = freshData;
+        if (fresh.exists && fresh.data().status !== 'pending') { continue; }
 
         const sessionId = pending.saspaySessionId || null;
         if (!sessionId) {
@@ -391,11 +351,11 @@ async function rescanPaiements(req, res) {
     }
 
     if (pendingSnap.size > 0) {
-      await notifyTelegramBestEffort(`🔍 ARVEXA — RESCAN paiements : ${pendingSnap.size} scanné(s), ${activated} activé(s), ${stillPending} toujours pending, ${stillProcessing} processing (verrou actif), ${failed} fermé(s)/échec(s).`);
+      await notifyTelegramBestEffort(`🔍 ARVEXA — RESCAN paiements : ${pendingSnap.size} pending scanné(s), ${activated} activé(s), ${stillPending} toujours pending, ${failed} fermé(s)/échec(s).`);
     }
 
     return res.status(200).json({
-      ok: true, scanned: pendingSnap.size, activated, stillPending, stillProcessing, failed
+      ok: true, scanned: pendingSnap.size, activated, stillPending, failed
     });
   } catch (err) {
     console.error('Erreur rescan-paiements :', err);

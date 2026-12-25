@@ -2789,16 +2789,11 @@ async function reserveSectionQuota(uid) {
   if (!freeQuota.allowed && !freeQuota.premium) {
     try {
       const { consumeCredits, COSTS } = require('./_credits');
-      // ✅ mission — reqId relie le débit à son remboursement (idempotence) ;
-      // poches réellement débitées conservées pour un remboursement exact.
-      const creditResult = await consumeCredits(db, uid, COSTS.resume, 'resume',
-        { reqId: uid.slice(0, 8) + ':' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8) + ':resume', reason: 'section_generation' });
+      const creditResult = await consumeCredits(db, uid, COSTS.resume, 'resume');
       if (creditResult.allowed) {
         return {
           allowed: true, premium: false, used: freeQuota.used, limit: FREE_SECTION_LIMIT,
-          reserved: false, creditMode: true, creditRemaining: creditResult.remaining,
-          creditFromPage: creditResult.fromPage, creditFromGlobal: creditResult.fromGlobal,
-          creditReqId: creditResult.reqId
+          reserved: false, creditMode: true, creditRemaining: creditResult.remaining
         };
       }
     } catch (creditError) {
@@ -2820,27 +2815,11 @@ async function releaseSectionEntitlements(uid, quota) {
   }
   try {
     if (quota && quota.creditMode) {
-      const { refundCredits, COSTS, traceRefundFailure } = require('./_credits');
-      await refundCredits(getAdminServices().db, uid, COSTS.resume, 'resume', {
-        reqId: quota.creditReqId || null,
-        fromPage: quota.creditFromPage,
-        fromGlobal: quota.creditFromGlobal,
-        reason: 'section_failed_or_cached'
-      });
+      const { refundCredits, COSTS } = require('./_credits');
+      await refundCredits(getAdminServices().db, uid, COSTS.resume, 'resume');
     }
   } catch (err) {
-    // ✅ mission — jamais silencieux : trace persistée pour récupération
     console.warn('[PROGRESS] refund crédit résumés failed:', err.message);
-    try {
-      const { traceRefundFailure } = require('./_credits');
-      await traceRefundFailure(getAdminServices().db, uid, {
-        page: 'resume', amount: COSTS.resume,
-        fromPage: quota ? quota.creditFromPage : 0,
-        fromGlobal: quota ? quota.creditFromGlobal : 0,
-        reqId: quota ? quota.creditReqId : null,
-        reason: 'section_failed_or_cached', error: err.message
-      });
-    } catch (traceErr) {}
   }
 }
 
@@ -4270,28 +4249,21 @@ async function autoAddSection(uid, body) {
     subject, chapterId, chapterRef, trimmed, quota
   });
 
-  /* ✅ mission 6 (C3) — ÉQUITÉ TARIFAIRE : le pipeline Photo/PDF appelle le
-     kit OCR (/api/arv?kit=1) qui débite 1 requête de la réserve « résumé ».
+  /* ✅ v10.20 — ÉQUITÉ TARIFAIRE (audit) : le pipeline Photo/PDF appelle déjà
+     le kit OCR (/api/arv?kit=1) qui débite 1 requête de la réserve « résumé ».
      La règle produit (« 1 requête = extraction + cours résumé + questionnaires
-     + carte mentale ») impose UNE SEULE facturation par pipeline : la
-     complétion n'est compensée que si le SERVEUR a vérifié un pipeline OCR
-     réel (uid propriétaire, statut completed, jamais compensée) via
-     api/_ocr_pipeline.js. Aucun champ client (ancien « pipelineOcrBilled »,
-     « source ») ne décide plus de la facturation ni du remboursement. */
-  /* ✅ mission 6 (C3/C4) — PLUS DE DRAPEAU CLIENT : la compensation ne
-     dépend plus de « pipelineOcrBilled » (champ forgé par le client) mais
-     d'un pipeline OCR VÉRIFIÉ par le serveur (uid propriétaire, statut
-     completed, jamais compensée). Idempotent : répéter la création ne
-     compense pas deux fois. */
-  if (quota && quota.creditMode && !quota.premium && String(body.pipelineId || '')) {
+     + carte mentale ») impose UNE SEULE facturation par pipeline : quand la
+     demande provient du pipeline photo/PDF (pipelineOcrBilled=1, posé par
+     arv-progress.html uniquement après un OCR déjà débité), la création de la
+     section ne re-débite pas — le 1ᵉʳ débit (OCR) est la requête payée.
+     Sûr contre l'abus : forger le drapeau ne descend jamais sous 1 requête
+     par pipeline réussi (l'OCR seul reste payant), et le remboursement n'a
+     lieu que si CETTE création a réellement consommé un crédit (creditMode). */
+  if (Number(body.pipelineOcrBilled) === 1 && quota && quota.creditMode && !quota.premium) {
     try {
-      const ocrPipelines = require('./_ocr_pipeline');
-      const comp = await ocrPipelines.compensateOcrPipeline(getAdminServices().db, uid, String(body.pipelineId)); /* ✅ coût et poches lus par le module dans le journal serveur */
-      if (comp.ok && comp.compensated) {
-        console.log('[PROGRESS] pipeline OCR vérifié — création de section compensée (1 crédit remboursé' + (comp.alreadyCompensated ? ', déjà compensé par le journal' : '') + ')');
-      } else if (!comp.ok) {
-        console.warn('[PROGRESS] compensation OCR refusée :', comp.code || '?');
-      }
+      const { refundCredits, COSTS } = require('./_credits');
+      await refundCredits(getAdminServices().db, uid, COSTS.resume, 'resume');
+      console.log('[PROGRESS] pipeline OCR déjà débité — création de section compensée (1 crédit remboursé)');
     } catch (refundError) {
       console.warn('[PROGRESS] compensation OCR non remboursée :', refundError.message);
     }
@@ -4400,18 +4372,7 @@ async function quickAddSection(uid, body) {
   const trimmed = validateSectionContent(rawInput);
   const { db, FieldValue } = getAdminServices();
   const src = ['texte', 'vocal', 'photos', 'pdf-text', 'pdf-scan'].includes(String(body.source)) ? String(body.source) : 'texte';
-  /* ✅ mission 6 (C3) — le drapeau « ocrBilled » n'est plus dérivé du champ
-     CLIENT « source » (un texte tapé déclarait « photos » et obtenait la
-     compensation) : il vient d'un pipeline OCR vérifié par le serveur. */
-  let ocrPipelineId = '';
-  {
-    const ocrPipelines = require('./_ocr_pipeline');
-    if (ocrPipelines.isValidPipelineId(String(body.pipelineId || ''))) {
-      const pipe = await ocrPipelines.getOcrPipeline(getAdminServices().db, uid, String(body.pipelineId));
-      if (pipe && pipe.status !== 'refunded' && pipe.status !== 'abandoned') ocrPipelineId = String(body.pipelineId);
-    }
-  }
-  const ocrBilled = Boolean(ocrPipelineId);
+  const ocrBilled = src === 'photos' || src === 'pdf-scan';
 
   // 1) Matière : imposée par le contexte (ajout DANS un chapitre) sinon
   //    classifieur local par mots-clés — zéro IA, réponse instantanée.
@@ -4547,7 +4508,6 @@ async function quickAddSection(uid, body) {
       source: src,
       analysisStatus: 'draft', // « Terminer le résumé » lance l'IA complète
       ocrBilled,
-      ocrPipelineId, /* ✅ mission 6 (C3) — la complétion compensera via ce pipeline vérifié */
       createdAt: FieldValue.serverTimestamp(),
       updatedAt: FieldValue.serverTimestamp()
     });
@@ -5268,46 +5228,16 @@ async function completeSection(uid, body) {
      = tout le processus » impose une seule facturation : on rembourse
      celle de la complétion. Forger le drapeau ne descend jamais sous 1
      requête par pipeline réussi (l'OCR seul reste payant). */
-  /* ✅ mission 6 (C3/C4) — la complétion d'un brouillon OCR est compensée
-     SEULEMENT si la section porte un pipeline OCR VÉRIFIÉ (uid propriétaire,
-     statut completed, jamais compensée — le journal d'origine restaure les
-     BONNES poches). Le champ client « source » ne prouve plus rien. */
-  if (isDraft && s.ocrPipelineId && quota && quota.creditMode && !quota.premium) {
+  if (isDraft && s.ocrBilled === true && quota && quota.creditMode && !quota.premium) {
     try {
-      const ocrPipelines = require('./_ocr_pipeline');
-      const comp = await ocrPipelines.compensateOcrPipeline(getAdminServices().db, uid, String(s.ocrPipelineId)); /* ✅ coût et poches lus par le module dans le journal serveur */
-      if (comp.ok && comp.compensated) {
-        console.log('[COMPLETE] pipeline OCR vérifié — complétion compensée (1 crédit remboursé' + (comp.alreadyCompensated ? ', déjà compensé par le journal' : '') + ')');
-      } else if (!comp.ok) {
-        console.warn('[COMPLETE] compensation OCR refusée :', comp.code || '?');
-      }
+      const { refundCredits, COSTS } = require('./_credits');
+      await refundCredits(getAdminServices().db, uid, COSTS.resume, 'resume');
+      console.log('[COMPLETE v10.21] pipeline OCR déjà débité — complétion compensée (1 crédit remboursé)');
     } catch (refundError) {
-      console.warn('[COMPLETE] compensation OCR non remboursée :', refundError.message);
+      console.warn('[COMPLETE v10.21] compensation OCR non remboursée :', refundError.message);
     }
   }
-  /* ✅ mission — RÈGLE PRODUIT (facturation cohérente) : l'analyse IA a
-     fonctionné mais la sauvegarde Firestore a échoué → la requête n'a RIEN
-     livré de durable : le crédit de complétion est remboursé et l'erreur est
-     REMONTÉE (plus jamais un success:true masquant un échec de sauvegarde). */
-  try {
-    await ref.update(update);
-  } catch (saveError) {
-    if (quota && quota.creditMode && !quota.premium) {
-      try {
-        const { refundCredits, COSTS } = require('./_credits');
-        await refundCredits(getAdminServices().db, uid, COSTS.resume, 'resume', {
-          reqId: quota.creditReqId || null,
-          fromPage: quota.creditFromPage,
-          fromGlobal: quota.creditFromGlobal,
-          reason: 'complete_save_failed'
-        });
-        console.log('[COMPLETE] sauvegarde échouée → crédit complétion remboursé');
-      } catch (refundError) {
-        console.error('[COMPLETE] remboursement après échec de sauvegarde impossible :', refundError.message);
-      }
-    }
-    throw { status: 503, code: 'SECTION_SAVE_FAILED', message: 'Ton résumé est prêt mais la sauvegarde a échoué. Réessaie dans quelques secondes — aucun crédit n\'a été perdu.' };
-  }
+  try { await ref.update(update); } catch (e) { /* best-effort */ }
 
   return {
     success: true,

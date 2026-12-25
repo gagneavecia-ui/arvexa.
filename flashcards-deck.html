@@ -11,7 +11,6 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <meta name="theme-color" content="#0A0A0A">
 <script>(function(){try{if(localStorage.getItem('arvexa-theme')==='light')document.documentElement.setAttribute('data-theme','light')}catch(e){}})();</script>
-  <script src="arvexa-user-storage.js"></script><!-- ✅ mission 6 (C2) — isolation PAR COMPTE : bibliothèque et dernier paquet scoppés par UID -->
 <script src="theme.js"></script>
   <script src="arvexa-spa.js"></script><!-- ✅ v8.77a — navigation SPA sans chargement --><script src="arvexa-loading-cap.js" defer></script><script src="arvexa-loader.js" defer></script><script src="arvexa-sidebar.js" defer></script><script src="arvexa-contact.js"></script><script src="arvexa-i18n.js" defer></script>
   <meta name="description" content="ARVEXA School — Tes flash cards : uniquement tes cartes, rien d'autre.">
@@ -250,14 +249,9 @@
 
 <script>
   /* ═══ ✅ v8.85 — PAGE DÉDIÉE AUX CARTES ═══
-     Le paquet généré par flashcards.html est déposé DANS L'ESPACE DU COMPTE
-     (ArvexaUserStore → « arvexa_flash_deck_v1@uid », dernier paquet) ou se
-     retrouve dans la BIBLIOTHÈQUE scoppée « arvexa_flash_library_v1@uid ».
-     ✅ mission 6 (C2) — cette page ne lit PLUS les anciennes clés GLOBALES :
-     elles sont neutralisées (jamais lues comme source de vérité — leur
-     propriétaire n'est pas prouvable, donc jamais migrées) ; un paquet
-     d'un autre compte est tout simplement introuvable ici. Sans identité
-     confirmée, ArvexaUserStore.get renvoie null/[] : rien ne s'affiche. */
+     Le paquet généré par flashcards.html est déposé en localStorage
+     (arvexa_flash_deck_v1) : cette page n'affiche QUE les cartes —
+     question / réponse, navigation, points de progression. */
   (function () {
     const $ = (id) => document.getElementById(id);
     const DECK_KEY = 'arvexa_flash_deck_v1';
@@ -331,26 +325,18 @@
       /* ✅ v8.91 — bibliothèque : un paquet précis peut être ouvert par son
          identifiant (?deck=...) depuis « Mes paquets enregistrés » ; sans
          identifiant, on retombe sur le DERNIER paquet généré (comportement
-         historique conservé).
-         ✅ mission 6 (C2) — les deux sources sont DÉSORMAIS scoppées par
-         compte via ArvexaUserStore (identité Firebase confirmée exigée) :
-         un paquet d'un autre compte est introuvable, et un utilisateur
-         déconnecté ne voit rien. Les anciennes clés globales ne sont plus
-         jamais lues. */
+         historique conservé). */
       let deckId = '';
       try { deckId = new URLSearchParams(window.location.search).get('deck') || ''; } catch (e) {}
-      const store = window.ArvexaUserStore || null;
-      if (store) {
-        if (deckId) {
-          try {
-            const lib = store.get('arvexa_flash_library_v1', []);
-            const found = Array.isArray(lib) ? lib.find((d) => d && d.id === deckId) : null;
-            if (found && Array.isArray(found.cards)) data = found;
-          } catch (e) {}
-        }
-        if (!data) {
-          try { data = store.get('arvexa_flash_deck_v1', null); } catch (e) {}
-        }
+      if (deckId) {
+        try {
+          const lib = JSON.parse(localStorage.getItem('arvexa_flash_library_v1') || '[]');
+          const found = Array.isArray(lib) ? lib.find((d) => d && d.id === deckId) : null;
+          if (found && Array.isArray(found.cards)) data = found;
+        } catch (e) {}
+      }
+      if (!data) {
+        try { data = JSON.parse(localStorage.getItem(DECK_KEY) || 'null'); } catch (e) {}
       }
       if (data && Array.isArray(data.cards) && data.cards.length) {
         deck = data.cards;
@@ -432,41 +418,11 @@
     $('deckNext').addEventListener('click', () => { if (deckPos < deck.length - 1) { deckPos++; paintCard(); try { if (window.ARVX_SND) ARVX_SND.play('couk'); } catch (e) {} } });
     $('deckAgain').addEventListener('click', () => { window.location.href = 'flashcards.html'; });
 
-    /* ✅ mission 6 (C1) — le boot ne sert RIEN tant que l'identité n'est pas
-       confirmée (ArvexaUserStore.get → null) : il est rejoué à la
-       confirmation Firebase ci-dessous. */
-    window.__arvexaDeckBoot = function () { try { boot(); } catch (eB) {} };
     document.addEventListener('DOMContentLoaded', boot);
     if (document.readyState !== 'loading') boot();
   })();
 </script>
 
 <script src="arvexa-refresh.js" defer></script>
-
-<!-- ✅ mission 6 (C1) — BARRIÈRE D'AUTHENTIFICATION de la page de lecture :
-     seule une confirmation Firebase Auth de CE chargement permet de servir
-     le paquet scoppé. Avant confirmation : écran vide (aucune donnée). -->
-<script type="module">
-  import { initializeApp } from 'https://www.gstatic.com/firebasejs/12.12.1/firebase-app.js';
-  import { getAuth, onAuthStateChanged } from 'https://www.gstatic.com/firebasejs/12.12.1/firebase-auth.js';
-  const app = initializeApp({
-    apiKey: 'AIzaSyDHscOXw3rLuhV6z1Cny-bdYCumqpnG7QE',
-    authDomain: 'arvexa-fbf10.firebaseapp.com',
-    projectId: 'arvexa-fbf10',
-    storageBucket: 'arvexa-fbf10.firebasestorage.app',
-    messagingSenderId: '920108330053',
-    appId: '1:920108330053:web:f532d71cbc2c824bc7472c'
-  });
-  const auth = getAuth(app);
-  onAuthStateChanged(auth, (user) => {
-    try {
-      if (window.ArvexaUserStore && typeof window.ArvexaUserStore.confirmUid === 'function') {
-        if (user) window.ArvexaUserStore.confirmUid(user.uid);
-        else window.ArvexaUserStore.revoke();
-      }
-    } catch (eC) {}
-    try { if (window.__arvexaDeckBoot) window.__arvexaDeckBoot(); } catch (eB) {}
-  });
-</script>
 </body>
 </html>

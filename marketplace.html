@@ -13,7 +13,7 @@
   <meta name="theme-color" content="#0A0A0A">
 <script>(function(){try{if(localStorage.getItem('arvexa-theme')==='light')document.documentElement.setAttribute('data-theme','light')}catch(e){}})();</script>
 <script src="theme.js"></script>
-  <script src="arvexa-spa.js"></script><!-- ✅ v8.77a — navigation SPA sans chargement --><script src="arvexa-loading-cap.js" defer></script><script src="arvexa-loader.js" defer></script><script src="arvexa-sidebar.js" defer></script><!-- ✅ v8.62a — menu latéral unifié --><script src="arvexa-soon.js" defer></script><script src="arvexa-contact.js"></script><script src="arvexa-i18n.js" defer></script><script src="arvexa-user-storage.js" defer></script><!-- ✅ mission CORR 2 — isolation des données locales PAR COMPTE -->
+  <script src="arvexa-spa.js"></script><!-- ✅ v8.77a — navigation SPA sans chargement --><script src="arvexa-loading-cap.js" defer></script><script src="arvexa-loader.js" defer></script><script src="arvexa-sidebar.js" defer></script><!-- ✅ v8.62a — menu latéral unifié --><script src="arvexa-soon.js" defer></script><script src="arvexa-contact.js"></script><script src="arvexa-i18n.js" defer></script>
   <meta name="description" content="ARVEXA School - Marketplace : packs de requêtes et contenus premium">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -1852,7 +1852,7 @@
        l'élève sont visibles avant même que Firestore réponde), puis le
        rendu SERVEUR + TEMPS RÉEL viennent corriger derrière. */
     try {
-      const cached = ArvexaUserStore.get('arvexa_user_data', null); /* ✅ mission CORR 2 — cache scoppé par compte */
+      const cached = JSON.parse(localStorage.getItem('arvexa_user_data') || 'null');
       if (cached && (!cached._uid || cached._uid === user.uid)) renderBalance(cached);
     } catch (e) {}
     /* ✅ v9.6 — SOLDE TEMPS RÉEL : un onSnapshot sur users/{uid}. Quand
@@ -1862,12 +1862,10 @@
       if (window.__mktBalUnsub) { try { window.__mktBalUnsub(); } catch (e) {} window.__mktBalUnsub = null; }
       window.__mktBalUnsub = onSnapshot(doc(db, 'users', user.uid),
         (snap) => {
-          /* ✅ revue — emission tardive d'une session périmée : ignorée */
-          if (!ArvexaUserStore.isCurrentSession(user.uid)) return;
           const d = snap.exists() ? snap.data() : {};
           renderBalance(d);
           try {
-            ArvexaUserStore.set('arvexa_user_data', Object.assign({}, d, { _uid: user.uid, _cachedAt: Date.now() }));
+            localStorage.setItem('arvexa_user_data', JSON.stringify(Object.assign({}, d, { _uid: user.uid, _cachedAt: Date.now() })));
           } catch (e) {}
           if (window.ARVEXA_CREDITS && window.ARVEXA_CREDITS.seed) window.ARVEXA_CREDITS.seed(d);
           try { if (window.ARVSkel) ARVSkel.settled('balance'); } catch (e) {}
@@ -1885,12 +1883,10 @@
          fois, délai croissant). Un compteur faux est pire qu'un compteur
          en attente. */
       const snap = await getDoc(doc(db, 'users', user.uid), { source: 'server' });
-      /* ✅ revue — réponse tardive : abandon si le compte actif a changé */
-      if (!ArvexaUserStore.isCurrentSession(user.uid)) return;
       const d = snap.exists() ? snap.data() : {};
       renderBalance(d);
       try {
-        ArvexaUserStore.set('arvexa_user_data', Object.assign({}, d, { _uid: user.uid, _cachedAt: Date.now() }));
+        localStorage.setItem('arvexa_user_data', JSON.stringify(Object.assign({}, d, { _uid: user.uid, _cachedAt: Date.now() })));
       } catch (e) {}
       if (window.ARVEXA_CREDITS && window.ARVEXA_CREDITS.seed) window.ARVEXA_CREDITS.seed(d);
       try { if (window.ARVSkel) ARVSkel.settled('balance'); } catch (e) {}
@@ -1939,12 +1935,10 @@
        TOUJOURS le SERVEUR (jamais la copie locale du SDK). ✅ v9.6 — sur
        erreur, relance programmée au lieu de peindre des zéros. */
     getDoc(doc(getFirestore(app), 'users', user.uid), { source: 'server' }).then((snap) => {
-      /* ✅ revue — réponse tardive : abandon si le compte actif a changé */
-      if (!ArvexaUserStore.isCurrentSession(user.uid)) return;
       const d = snap.exists() ? snap.data() : {};
       renderBalance(d);
       try {
-        ArvexaUserStore.set('arvexa_user_data', Object.assign({}, d, { _uid: user.uid, _cachedAt: Date.now() }));
+        localStorage.setItem('arvexa_user_data', JSON.stringify(Object.assign({}, d, { _uid: user.uid, _cachedAt: Date.now() })));
       } catch (e) {}
       if (window.ARVEXA_CREDITS && window.ARVEXA_CREDITS.seed) window.ARVEXA_CREDITS.seed(d);
       try { if (window.ARVSkel) ARVSkel.settled('balance'); } catch (e) {}
@@ -1963,12 +1957,10 @@
       const u = auth.currentUser;
       if (!u || u.uid !== user.uid) return;
       getDoc(doc(getFirestore(app), 'users', u.uid), { source: 'server' }).then((snap) => {
-        /* ✅ revue — réponse tardive : abandon si le compte actif a changé */
-        if (!ArvexaUserStore.isCurrentSession(u.uid)) return;
         const d = snap.exists() ? snap.data() : {};
         renderBalance(d);
         try {
-          ArvexaUserStore.set('arvexa_user_data', Object.assign({}, d, { _uid: u.uid, _cachedAt: Date.now() }));
+          localStorage.setItem('arvexa_user_data', JSON.stringify(Object.assign({}, d, { _uid: u.uid, _cachedAt: Date.now() })));
         } catch (e) {}
         if (window.ARVEXA_CREDITS && window.ARVEXA_CREDITS.seed) window.ARVEXA_CREDITS.seed(d);
       }).catch(() => scheduleBalanceRetry(user, attempt + 1));
@@ -2088,11 +2080,11 @@
           const pageFieldByPage = { resume: 'aiCreditsResume', exam: 'aiCreditsExam', flash: 'aiCreditsFlash', chat: 'aiCreditsChat', global: 'aiCredits' };
           const target = pageFieldByPage[added.creditPage] || 'aiCredits';
           let cached = {};
-          try { cached = ArvexaUserStore.get('arvexa_user_data', {}) || {}; } catch (e) {}
+          try { cached = JSON.parse(localStorage.getItem('arvexa_user_data') || '{}') || {}; } catch (e) {}
           cached[target] = (Number(cached[target]) || 0) + (Number(added.credits) || 0);
           if (data.balance && data.balance.expiryMs) cached.creditsExpiry = { seconds: Math.floor(data.balance.expiryMs / 1000) };
           cached._cachedAt = Date.now();
-          try { ArvexaUserStore.set('arvexa_user_data', cached); } catch (e) {}
+          try { localStorage.setItem('arvexa_user_data', JSON.stringify(cached)); } catch (e) {}
           if (window.ARVEXA_CREDITS && window.ARVEXA_CREDITS.seed) window.ARVEXA_CREDITS.seed(cached);
         } catch (e) { /* best-effort */ }
         refreshBalance();

@@ -759,14 +759,50 @@ module.exports = async function handler(request, response) {
     }
     const kitTask = request.body && request.body.task ? String(request.body.task) : 'chat';
     const kitPage = kitTask === 'chat' ? 'chat' : 'resume'; // OCR image/document → réserve « resume »
+    /* ✅ mission 6 (C3/C4) — GESTION SERVEUR DES PIPELINES OCR : le client
+       fournit un identifiant ; le SERVEUR seul crée la réservation (uid
+       propriétaire vérifié), avance les statuts et décide des remboursements.
+       Un PDF de N pages = N lots qui partagent le MÊME pipelineId et le MÊME
+       débit (reqId « ocr:{id} » idempotent) — une seule facturation par
+       demande, même en plusieurs lots techniques. Le champ client
+       « pipelineOcrBilled » n'existe plus côté serveur : l'état réel du
+       pipeline est la seule preuve. */
+    const ocrPipelines = require('./_ocr_pipeline');
+    const kitPipelineId = String((request.body && request.body.pipelineId) || '');
+    const useOcrPipeline = ocrPipelines.isValidPipelineId(kitPipelineId);
+
+    /* Signal de fin de pipeline (aucun coût, aucune IA) : la décision de
+       statut et de remboursement reste SERVEUR — l'état RÉEL du pipeline
+       (lots servis/échoués constatés à chaque appel) conditionne tout. */
+    if (kitTask === 'ocr-state') {
+      if (!useOcrPipeline) return jsonError(response, 400, 'Identifiant de pipeline invalide.', 'PIPELINE_INVALID');
+      const outcome = String((request.body && request.body.outcome) || '') === 'done' ? 'done' : 'abandoned';
+      const fin = await ocrPipelines.finishOcrPipeline(
+        getAdminServices().db, kitUser.uid, kitPipelineId, outcome,
+        kitPage === 'chat' ? COSTS.chat : COSTS.resume, kitPage
+      );
+      if (!fin.ok) return jsonError(response, 409, 'Pipeline OCR non traitable.', fin.code || 'PIPELINE_ERROR');
+      return response.status(200).json({ ok: true, task: 'ocr-state', pipeline: kitPipelineId, status: fin.status });
+    }
+
     let kitCredit;
     try {
+      if (useOcrPipeline) {
+        /* Réservation serveur (uid propriétaire) : un pipeline fermé
+           (refunded/abandoned) ou appartenant à un autre compte → 409. */
+        const reserve = await ocrPipelines.reserveOcrPipeline(getAdminServices().db, kitUser.uid, kitPipelineId, (request.body && request.body.partsExpected) || 1);
+        if (!reserve.ok) {
+          return jsonError(response, 409, 'Pipeline OCR non réutilisable — relance une nouvelle extraction.', reserve.code || 'PIPELINE_ERROR');
+        }
+      }
       kitCredit = await consumeCredits(
         getAdminServices().db,
         kitUser.uid,
         kitPage === 'chat' ? COSTS.chat : COSTS.resume,
         kitPage,
-        { reqId: 'kit:' + kitUser.uid.slice(0, 8) + ':' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8), reason: 'kit_' + kitPage }
+        useOcrPipeline
+          ? { reqId: 'ocr:' + kitPipelineId, reason: 'ocr_pipeline' }
+          : { reqId: 'kit:' + kitUser.uid.slice(0, 8) + ':' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8), reason: 'kit_' + kitPage }
       );
     } catch (creditError) {
       console.error('ARV kit credits error:', creditError.message);
@@ -787,6 +823,16 @@ module.exports = async function handler(request, response) {
     const kitHandler = require('../_shared/arvx-ai-handler.js');
     const kitRefund = async () => {
       if (kitCredit.mode === 'premium') return;
+      if (useOcrPipeline) {
+        /* ✅ mission 6 — en mode pipeline, le débit est PARTAGÉ par tous les
+           lots : l'échec d'un lot est tracé SERVEUR (partsFailed) mais ne
+           rembourse RIEN tout seul. La fin du pipeline (ocr-state) décide du
+           remboursement — uniquement si aucun lot n'a été servi (constat
+           serveur). Aucun crédit perdu, aucun crédit créé artificiellement. */
+        console.warn('[ARV kit] lot échoué sur le pipeline ' + kitPipelineId + ' — état tracé, remboursement décidé à la fin du pipeline');
+        await ocrPipelines.markOcrPipeline(getAdminServices().db, kitUser.uid, kitPipelineId, { failed: true });
+        return;
+      }
       const refundArgs = {
         reqId: kitCredit.reqId || null,
         fromPage: kitCredit.fromPage,
@@ -809,6 +855,7 @@ module.exports = async function handler(request, response) {
     try {
       await kitHandler(request, response);
       if (response.statusCode !== 200) await kitRefund();
+      else if (useOcrPipeline) await ocrPipelines.markOcrPipeline(getAdminServices().db, kitUser.uid, kitPipelineId, { failed: false }); /* ✅ mission 6 — lot servi : état tracé serveur */
     } catch (kitError) {
       console.error('ARV kit handler error:', kitError.message);
       await kitRefund();

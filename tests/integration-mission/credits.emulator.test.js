@@ -118,6 +118,59 @@ async function balances(uid) {
   b = await balances(uidE);
   check('EXAM fourni depuis le pool → reste FACTURÉ (exam 4, aucun remboursement appelé)', ex2.allowed === true && b.exam === 4);
 
+  /* ── ✅ mission 6 (C3/C4) — PIPELINES OCR SERVEUR : réservation, UNE
+     facturation par pipeline (lots partagés), fin de pipeline décidée par
+     le serveur, compensation idempotente, anti-UID-mismatch ── */
+  const uidO = await freshUid('ocr');
+  await db.collection('users').doc(uidO).set({ aiCreditsResume: 3, aiCredits: 2, createdAt: new Date() });
+  const ocr = require('../../api/_ocr_pipeline.js');
+  const rv1 = await ocr.reserveOcrPipeline(db, uidO, 'ocrpipe-1', 3);
+  const oc1 = await credits.consumeCredits(db, uidO, 1, 'resume', { reqId: 'ocr:ocrpipe-1', reason: 'ocr_pipeline' });
+  b = await balances(uidO);
+  check('OCR : réservation serveur + débit unique du pipeline (resume 3 → 2)', rv1.ok && rv1.created && oc1.allowed && b.resume === 2);
+  const rv2 = await ocr.reserveOcrPipeline(db, uidO, 'ocrpipe-1', 3);
+  const oc2 = await credits.consumeCredits(db, uidO, 1, 'resume', { reqId: 'ocr:ocrpipe-1', reason: 'ocr_pipeline' });
+  b = await balances(uidO);
+  check('OCR : lots 2 et 3 du MÊME pipeline → AUCUN nouveau débit (alreadyConsumed)', rv2.ok && !rv2.created && oc2.alreadyConsumed === true && b.resume === 2);
+  await ocr.markOcrPipeline(db, uidO, 'ocrpipe-1', { failed: false });
+  await ocr.markOcrPipeline(db, uidO, 'ocrpipe-1', { failed: false });
+  await ocr.markOcrPipeline(db, uidO, 'ocrpipe-1', { failed: false });
+  const fin1 = await ocr.finishOcrPipeline(db, uidO, 'ocrpipe-1', 'done', 1, 'resume');
+  b = await balances(uidO);
+  check('OCR : fin de pipeline → statut completed posé par le SERVEUR', fin1.ok && fin1.status === 'completed');
+  const cp1 = await ocr.compensateOcrPipeline(db, uidO, 'ocrpipe-1', 1, 'resume');
+  b = await balances(uidO);
+  check('OCR : complétion compensée (resume 2 → 3, poches restaurées depuis le journal)', cp1.ok && cp1.compensated && b.resume === 3, JSON.stringify({ cp1: cp1, b: b }));
+  const cp2 = await ocr.compensateOcrPipeline(db, uidO, 'ocrpipe-1', 1, 'resume');
+  b = await balances(uidO);
+  check('OCR : double compensation IMPOSSIBLE (resume reste 3)', cp2.ok && cp2.alreadyCompensated === true && b.resume === 3);
+  const oc3 = await credits.consumeCredits(db, uidO, 1, 'resume', { reqId: 'ocr:ocrpipe-1', reason: 'reuse_attempt' });
+  b = await balances(uidO);
+  check('OCR : réutilisation du pipeline terminé → aucun crédit créé (alreadyConsumed)', oc3.alreadyConsumed === true && b.resume === 3);
+  const rvA = await ocr.reserveOcrPipeline(db, uidO, 'ocrpipe-2', 2);
+  const ocA = await credits.consumeCredits(db, uidO, 1, 'resume', { reqId: 'ocr:ocrpipe-2', reason: 'ocr_pipeline' });
+  b = await balances(uidO);
+  check('OCR : pipeline 2 réservé et débité (resume 3 → 2)', rvA.ok && ocA.allowed && b.resume === 2);
+  const finA = await ocr.finishOcrPipeline(db, uidO, 'ocrpipe-2', 'abandoned', 1, 'resume');
+  b = await balances(uidO);
+  check('OCR : abandon SANS lot servi → remboursement SERVEUR (resume 2 → 3)', finA.ok && finA.status === 'refunded' && b.resume === 3);
+  const rvA2 = await ocr.reserveOcrPipeline(db, uidO, 'ocrpipe-2', 2);
+  check('OCR : pipeline remboursé NON réutilisable (PIPELINE_CLOSED)', rvA2.ok === false && rvA2.code === 'PIPELINE_CLOSED');
+  const rvB = await ocr.reserveOcrPipeline(db, uidO, 'ocrpipe-3', 2);
+  const ocB = await credits.consumeCredits(db, uidO, 1, 'resume', { reqId: 'ocr:ocrpipe-3', reason: 'ocr_pipeline' });
+  await ocr.markOcrPipeline(db, uidO, 'ocrpipe-3', { failed: false });
+  const finB = await ocr.finishOcrPipeline(db, uidO, 'ocrpipe-3', 'abandoned', 1, 'resume');
+  b = await balances(uidO);
+  check('OCR : abandon APRÈS un lot servi → pas de remboursement (service rendu, statut abandoned)', finB.ok && finB.status === 'abandoned' && b.resume === 2);
+  const cpB = await ocr.compensateOcrPipeline(db, uidO, 'ocrpipe-3', 1, 'resume');
+  check('OCR : compensation REFUSÉE sur un pipeline non completed', cpB.ok === false && cpB.code === 'PIPELINE_NOT_COMPLETED');
+  const uidO2 = await freshUid('ocr2');
+  await db.collection('users').doc(uidO2).set({ aiCreditsResume: 5, aiCredits: 0, createdAt: new Date() });
+  const rvM = await ocr.reserveOcrPipeline(db, uidO2, 'ocrpipe-1', 2);
+  const finM = await ocr.finishOcrPipeline(db, uidO2, 'ocrpipe-1', 'done', 1, 'resume');
+  const cpM = await ocr.compensateOcrPipeline(db, uidO2, 'ocrpipe-1', 1, 'resume');
+  check('OCR : un autre compte ne peut ni réserver, ni terminer, ni compenser le pipeline d\'autrui (UID_MISMATCH)', rvM.ok === false && rvM.code === 'UID_MISMATCH' && finM.ok === false && finM.code === 'UID_MISMATCH' && cpM.ok === false && cpM.code === 'UID_MISMATCH');
+
   const uidI1 = await freshUid('iso-A');
   const uidI2 = await freshUid('iso-B');
   await db.collection('users').doc(uidI1).set({ aiCreditsResume: 7, marker: 'compte-A' });
@@ -147,7 +200,7 @@ async function balances(uid) {
   check('preuve REST émulateur : le chapitre de la section créée est lisible via l\'API brute', rest.ok);
 
   /* ── nettoyage ── */
-  for (const u of [uidC, uidP, uidE, uidI1, uidI2, uidD]) await wipeDeep(db.collection('users').doc(u));
+  for (const u of [uidC, uidP, uidE, uidO, uidO2, uidI1, uidI2, uidD]) await wipeDeep(db.collection('users').doc(u));
 
   console.log(`\n${passed} vérification(s) émulateur passée(s), ${failed} échec(s)`);
   process.exit(failed ? 1 : 0);

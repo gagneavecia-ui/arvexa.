@@ -7126,6 +7126,39 @@ async function acExtractPdfText(file, onProgress, pages) {
   };
 }
 
+/* ✅ mission 6 (C3/C4) — PIPELINE OCR CÔTÉ CLIENT : un identifiant stable
+   pour TOUT le job (photo, PDF multipages), conservé en sessionStorage pour
+   survivre à une actualisation pendant le traitement. Chaque lot transmet
+   le MÊME pipelineId → le SERVEUR crée la réservation, avance les statuts
+   et ne débite qu'UNE fois (idempotent). Le client signale la fin du job
+   (done/abandoned) : la décision de statut et de remboursement reste
+   SERVEUR (état réel des lots constaté à chaque appel). */
+function acGetOcrPipelineId() {
+  if (window.__acLastOcrPipelineId) return String(window.__acLastOcrPipelineId);
+  try { return window.sessionStorage.getItem('arvexa_ocr_pipeline') || ''; } catch (e) { return ''; }
+}
+function acBeginOcrPipeline() {
+  try {
+    let pid = window.sessionStorage.getItem('arvexa_ocr_pipeline');
+    if (!pid) {
+      pid = 'ocr-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
+      window.sessionStorage.setItem('arvexa_ocr_pipeline', pid);
+    }
+    window.__acLastOcrPipelineId = pid;
+    return pid;
+  } catch (e) {
+    window.__acLastOcrPipelineId = window.__acLastOcrPipelineId || ('ocr-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10));
+    return window.__acLastOcrPipelineId;
+  }
+}
+function acEndOcrPipeline(outcome) {
+  const pid = acGetOcrPipelineId();
+  if (!pid || !window.ARVX_AI) return;
+  window.__acLastOcrPipelineId = pid;
+  try { window.ARVX_AI.ask('ocr-state', { pipelineId: pid, outcome: outcome }).catch(function () {}); } catch (e) {}
+  try { window.sessionStorage.removeItem('arvexa_ocr_pipeline'); } catch (e) {}
+}
+
 // OCR par lots de ≤ 2 images via /api/arv?kit=1
 // ✅ v8.42 — PHOTOS DE CAHIER (demande propriétaire : « Lisa n'arrive pas à
 // extraire les éléments sur une image, des photos de mon cahier ») : lots de
@@ -7136,10 +7169,27 @@ async function acExtractPdfText(file, onProgress, pages) {
 // onProgress(done, total, partialText) → après chaque lot fini (+ texte
 // partiel accumulé pour la file) ; onBatchStart(b, total) → label seulement.
 async function acOcrImages(images, onProgress, onBatchStart) {
+  /* ✅ mission 6 — fin de pipeline tracée par le SERVEUR : succès → done,
+     échec/annulation → abandoned (le remboursement n'a lieu que si AUCUN
+     lot n'a été servi — décision serveur, pas client). */
+  try {
+    const text = await acOcrImagesInner(images, onProgress, onBatchStart);
+    acEndOcrPipeline('done');
+    return text;
+  } catch (e) {
+    acEndOcrPipeline('abandoned');
+    throw e;
+  }
+}
+async function acOcrImagesInner(images, onProgress, onBatchStart) {
   const batches = [];
   for (let i = 0; i < images.length; i += 2) batches.push(images.slice(i, i + 2));
   const askOnce = async (imgs) => {
-    const r = await window.ARVX_AI.ask('image', { mode: 'ocr', images: imgs });
+    /* ✅ mission 6 — le MÊME pipelineId pour tous les lots (1 seule
+       facturation par demande) + partsExpected pour la réservation serveur */
+    const pipelineId = acBeginOcrPipeline();
+    const partsExpected = Math.ceil((Array.isArray(images) ? images.length : 0) / 2) || 1;
+    const r = await window.ARVX_AI.ask('image', { mode: 'ocr', images: imgs, pipelineId: pipelineId, partsExpected: partsExpected });
     return String(r?.data?.text || '').trim();
   };
   /* ✅ v10.21 — INDICATEUR DE VIE (cause « ça reste bloqué » : la cascade
@@ -8820,7 +8870,9 @@ function openAddCourseModal(context) {
         rawInput,
         source: acSourceKind,
         opId
-      }, isSectionCtx ? { subject: submitCtx.subject, chapterId: submitCtx.chapterId } : {});
+      }, (acSourceKind === 'photos' || acSourceKind === 'pdf-scan') && acGetOcrPipelineId()
+        ? { pipelineId: acGetOcrPipelineId() } /* ✅ mission 6 — le serveur vérifie le pipeline (jamais le champ client) */
+        : {}, isSectionCtx ? { subject: submitCtx.subject, chapterId: submitCtx.chapterId } : {});
       const submitOnce = () => callApi('quickAddSection', acSubmitParams, 1, false, { keepalive: true });
       result = await submitOnce().catch(async (firstErr) => {
         const st = firstErr && firstErr.status;

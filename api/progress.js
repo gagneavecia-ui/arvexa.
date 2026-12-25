@@ -4280,11 +4280,20 @@ async function autoAddSection(uid, body) {
      Sûr contre l'abus : forger le drapeau ne descend jamais sous 1 requête
      par pipeline réussi (l'OCR seul reste payant), et le remboursement n'a
      lieu que si CETTE création a réellement consommé un crédit (creditMode). */
-  if (Number(body.pipelineOcrBilled) === 1 && quota && quota.creditMode && !quota.premium) {
+  /* ✅ mission 6 (C3/C4) — PLUS DE DRAPEAU CLIENT : la compensation ne
+     dépend plus de « pipelineOcrBilled » (champ forgé par le client) mais
+     d'un pipeline OCR VÉRIFIÉ par le serveur (uid propriétaire, statut
+     completed, jamais compensée). Idempotent : répéter la création ne
+     compense pas deux fois. */
+  if (quota && quota.creditMode && !quota.premium && String(body.pipelineId || '')) {
     try {
-      const { refundCredits, COSTS } = require('./_credits');
-      await refundCredits(getAdminServices().db, uid, COSTS.resume, 'resume');
-      console.log('[PROGRESS] pipeline OCR déjà débité — création de section compensée (1 crédit remboursé)');
+      const ocrPipelines = require('./_ocr_pipeline');
+      const comp = await ocrPipelines.compensateOcrPipeline(getAdminServices().db, uid, String(body.pipelineId), COSTS.resume, 'resume');
+      if (comp.ok && comp.compensated) {
+        console.log('[PROGRESS] pipeline OCR vérifié — création de section compensée (1 crédit remboursé' + (comp.alreadyCompensated ? ', déjà compensé par le journal' : '') + ')');
+      } else if (!comp.ok) {
+        console.warn('[PROGRESS] compensation OCR refusée :', comp.code || '?');
+      }
     } catch (refundError) {
       console.warn('[PROGRESS] compensation OCR non remboursée :', refundError.message);
     }
@@ -4393,7 +4402,18 @@ async function quickAddSection(uid, body) {
   const trimmed = validateSectionContent(rawInput);
   const { db, FieldValue } = getAdminServices();
   const src = ['texte', 'vocal', 'photos', 'pdf-text', 'pdf-scan'].includes(String(body.source)) ? String(body.source) : 'texte';
-  const ocrBilled = src === 'photos' || src === 'pdf-scan';
+  /* ✅ mission 6 (C3) — le drapeau « ocrBilled » n'est plus dérivé du champ
+     CLIENT « source » (un texte tapé déclarait « photos » et obtenait la
+     compensation) : il vient d'un pipeline OCR vérifié par le serveur. */
+  let ocrPipelineId = '';
+  {
+    const ocrPipelines = require('./_ocr_pipeline');
+    if (ocrPipelines.isValidPipelineId(String(body.pipelineId || ''))) {
+      const pipe = await ocrPipelines.getOcrPipeline(getAdminServices().db, uid, String(body.pipelineId));
+      if (pipe && pipe.status !== 'refunded' && pipe.status !== 'abandoned') ocrPipelineId = String(body.pipelineId);
+    }
+  }
+  const ocrBilled = Boolean(ocrPipelineId);
 
   // 1) Matière : imposée par le contexte (ajout DANS un chapitre) sinon
   //    classifieur local par mots-clés — zéro IA, réponse instantanée.
@@ -4529,6 +4549,7 @@ async function quickAddSection(uid, body) {
       source: src,
       analysisStatus: 'draft', // « Terminer le résumé » lance l'IA complète
       ocrBilled,
+      ocrPipelineId, /* ✅ mission 6 (C3) — la complétion compensera via ce pipeline vérifié */
       createdAt: FieldValue.serverTimestamp(),
       updatedAt: FieldValue.serverTimestamp()
     });
@@ -5249,13 +5270,21 @@ async function completeSection(uid, body) {
      = tout le processus » impose une seule facturation : on rembourse
      celle de la complétion. Forger le drapeau ne descend jamais sous 1
      requête par pipeline réussi (l'OCR seul reste payant). */
-  if (isDraft && s.ocrBilled === true && quota && quota.creditMode && !quota.premium) {
+  /* ✅ mission 6 (C3/C4) — la complétion d'un brouillon OCR est compensée
+     SEULEMENT si la section porte un pipeline OCR VÉRIFIÉ (uid propriétaire,
+     statut completed, jamais compensée — le journal d'origine restaure les
+     BONNES poches). Le champ client « source » ne prouve plus rien. */
+  if (isDraft && s.ocrPipelineId && quota && quota.creditMode && !quota.premium) {
     try {
-      const { refundCredits, COSTS } = require('./_credits');
-      await refundCredits(getAdminServices().db, uid, COSTS.resume, 'resume');
-      console.log('[COMPLETE v10.21] pipeline OCR déjà débité — complétion compensée (1 crédit remboursé)');
+      const ocrPipelines = require('./_ocr_pipeline');
+      const comp = await ocrPipelines.compensateOcrPipeline(getAdminServices().db, uid, String(s.ocrPipelineId), COSTS.resume, 'resume');
+      if (comp.ok && comp.compensated) {
+        console.log('[COMPLETE] pipeline OCR vérifié — complétion compensée (1 crédit remboursé' + (comp.alreadyCompensated ? ', déjà compensé par le journal' : '') + ')');
+      } else if (!comp.ok) {
+        console.warn('[COMPLETE] compensation OCR refusée :', comp.code || '?');
+      }
     } catch (refundError) {
-      console.warn('[COMPLETE v10.21] compensation OCR non remboursée :', refundError.message);
+      console.warn('[COMPLETE] compensation OCR non remboursée :', refundError.message);
     }
   }
   /* ✅ mission — RÈGLE PRODUIT (facturation cohérente) : l'analyse IA a

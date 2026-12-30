@@ -368,10 +368,15 @@
       '#' + BANNER_ID + '.show{opacity:1;}',
       '#' + BANNER_ID + ' img{width:44px;height:44px;border-radius:12px;flex:0 0 auto;',
       'box-shadow:0 2px 8px rgba(0,0,0,.35);}',
-      '#' + BANNER_ID + ' .ib-txt{flex:1 1 auto;min-width:0;pointer-events:auto;}',
+      /* ✅ Correction prod — l'image et le texte n'ont AUCUN handler de clic :
+         pointer-events:none (hérité) → un clic qui tombe sur eux atteint
+         l'élément de formulaire EN DESSOUS (ex. checkbox « conditions » de
+         register.html étape 5, couverte quand la bannière est affichée).
+         Seul le bouton « Installer » reste interactif. */
+      '#' + BANNER_ID + ' .ib-txt{flex:1 1 auto;min-width:0;pointer-events:none;}',
       '#' + BANNER_ID + ' .ib-title{font-size:13.5px;font-weight:700;letter-spacing:.2px;}',
       '#' + BANNER_ID + ' .ib-sub{font-size:11.5px;opacity:.78;margin-top:2px;line-height:1.45;}',
-      '#' + BANNER_ID + ' img{pointer-events:auto;}',
+      '#' + BANNER_ID + ' img{pointer-events:none;}',
       '#' + BANNER_ID + ' .ib-btn{flex:0 0 auto;border:none;cursor:pointer;pointer-events:auto;',
       'background:linear-gradient(135deg,#E0B84A,#B8860B);color:#14120A;',
       'font-family:inherit;font-size:12.5px;font-weight:700;letter-spacing:.3px;',

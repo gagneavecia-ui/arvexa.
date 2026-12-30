@@ -13,7 +13,7 @@
   <meta name="theme-color" content="#0A0A0A">
 <script>(function(){try{if(localStorage.getItem('arvexa-theme')==='light')document.documentElement.setAttribute('data-theme','light')}catch(e){}})();</script>
 <script src="theme.js"></script>
-  <script src="arvexa-spa.js"></script><!-- ✅ v8.77a — navigation SPA sans chargement --><script src="arvexa-loading-cap.js" defer></script><script src="arvexa-loader.js" defer></script><script src="arvexa-sidebar.js" defer></script><script src="arvexa-soon.js" defer></script><script src="arvexa-contact.js"></script><script src="arvexa-i18n.js" defer></script>
+  <script src="arvexa-spa.js"></script><!-- ✅ v8.77a — navigation SPA sans chargement --><script src="arvexa-loading-cap.js" defer></script><script src="arvexa-loader.js" defer></script><script src="arvexa-sidebar.js" defer></script><script src="arvexa-soon.js" defer></script><script src="arvexa-contact.js"></script><script src="arvexa-i18n.js" defer></script><script src="arvexa-user-storage.js" defer></script><!-- ✅ mission CORR 2 — isolation des données locales PAR COMPTE -->
   <meta name="description" content="ARVEXA School - Mes Flash Cards : choisis ta matière et ton chapitre, tes cartes sont extraites de TES cours">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -606,10 +606,12 @@ window.ARVX_SND = (function () {
   }
 
   function readCoursesCache() {
-    try { return JSON.parse(localStorage.getItem(COURSES_CACHE) || '[]') || []; } catch (e) { return []; }
+    /* ✅ mission CORR 2 — cache de cours flashcards scoppé PAR COMPTE
+       (aucune vérification uid n'existait avant : fuite corrigée). */
+    try { return ArvexaUserStore.get(COURSES_CACHE, []) || []; } catch (e) { return []; }
   }
   function writeCoursesCache(list) {
-    try { localStorage.setItem(COURSES_CACHE, JSON.stringify(list.slice(0, 200))); } catch (e) {}
+    try { ArvexaUserStore.set(COURSES_CACHE, list.slice(0, 200)); } catch (e) {}
   }
 
   /* appel serveur authentifié (même canal que la page Résumé) */
@@ -924,13 +926,16 @@ window.ARVX_SND = (function () {
       $('genSub3').textContent = cards.length + ' cartes prêtes — ouverture…';
       try { if (window.ARVX_SND) ARVX_SND.play('chime'); } catch (e) {} /* ✅ v10.10 — carillon : cartes prêtes */
       try {
-        localStorage.setItem(DECK_KEY, JSON.stringify({
+        /* ✅ mission 6 (C2) — le DERNIER paquet généré est scoppé PAR COMPTE
+           (ArvexaUserStore → « arvexa_flash_deck_v1@uid ») : la page de
+           lecture ne peut plus servir le paquet d'un autre compte. */
+        ArvexaUserStore.set(DECK_KEY, {
           cards: cards,
           subject: selSubject,
           subjectLabel: SUBJECT_META[selSubject]?.label || selSubject,
           chapterTitle: courseLabel,
           savedAt: Date.now()
-        }));
+        });
       } catch (e) {}
       /* ✅ v8.91 — le paquet entre dans la BIBLIOTHÈQUE (par matière) : même si
          l'élève quitte la page ou génère un autre paquet ensuite, celui-ci
@@ -1079,10 +1084,11 @@ window.ARVX_SND = (function () {
      l'élève choisit sa matière et retrouve TOUS ses paquets — quitter la
      page ne perd plus rien. Tout est local : zéro lecture Firestore. */
   function libLoad() {
-    try { const v = JSON.parse(localStorage.getItem(LIB_KEY) || '[]'); return Array.isArray(v) ? v : []; } catch (e) { return []; }
+    /* ✅ mission CORR 2 — bibliothèque de decks scoppée PAR COMPTE. */
+    try { const v = ArvexaUserStore.get(LIB_KEY, []); return Array.isArray(v) ? v : []; } catch (e) { return []; }
   }
   function libSave(list) {
-    try { localStorage.setItem(LIB_KEY, JSON.stringify(list.slice(-60))); } catch (e) {}
+    try { ArvexaUserStore.set(LIB_KEY, list.slice(-60)); } catch (e) {}
   }
   function libAdd(deck) {
     const list = libLoad();
@@ -1173,6 +1179,14 @@ window.ARVX_SND = (function () {
   window.ARVSkel && ARVSkel.gate('courses');
   window.ARVSkel && ARVSkel.gate('balance');
   onAuthStateChanged(auth, (user) => {
+    /* ✅ mission 6 (C1) — confirmation Firebase de CETTE page avant de lire
+       les caches personnels (bibliothèque scoppée) ; révocation si null. */
+    try {
+      if (window.ArvexaUserStore && typeof window.ArvexaUserStore.confirmUid === 'function') {
+        if (user) window.ArvexaUserStore.confirmUid(user.uid);
+        else window.ArvexaUserStore.revoke();
+      }
+    } catch (eConfirm) {}
     sections = readCoursesCache();
     paintFlow();
     renderLibrary();

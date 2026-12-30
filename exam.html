@@ -14,6 +14,7 @@
 <script src="theme.js"></script>
 <script src="arvexa-spa.js"></script><!-- ✅ v8.77a — navigation SPA sans chargement --><script src="arvexa-loading-cap.js" defer></script><script src="arvexa-loader.js" defer></script><script src="wake-lock.js"></script><script src="arvexa-sidebar.js" defer></script><!-- ✅ v8.62a — menu latéral unifié --><script src="arvexa-i18n.js" defer></script>
 <script src="arvexa-classes.js" defer></script><!-- ✅ v8.85 — libellé de classe de l'élève pour le niveau de l'épreuve -->
+<script src="arvexa-user-storage.js" defer></script><!-- ✅ mission CORR 2 — isolation des données locales PAR COMPTE -->
 <script>
 /* ✅ v10.5 — arvx-ai.js injecté directement dans la page (fichier supprimé, demande du propriétaire) */
 /* ═══════════════════════════════════════════════════════════════════
@@ -1175,14 +1176,17 @@ const HIST_CACHE = 'arv_exam_hist_v1';
 
 function readHistCache() {
   try {
-    const v = JSON.parse(localStorage.getItem(HIST_CACHE) || 'null');
+    /* ✅ mission CORR 2 — historique d'épreuves scoppé par compte : un compte
+       entrant ne voit JAMAIS les épreuves du précédent (propriété vérifiée à
+       chaque lecture ; garde uid conservée en redondance). */
+    const v = ArvexaUserStore.get(HIST_CACHE, null);
     if (v && v.uid === (state && state.user && state.user.uid) && Array.isArray(v.exams)) return v.exams;
   } catch (e) {}
   return [];
 }
 function writeHistCache(exams) {
   try {
-    localStorage.setItem(HIST_CACHE, JSON.stringify({ uid: state && state.user && state.user.uid, exams: exams || [], at: Date.now() }));
+    ArvexaUserStore.set(HIST_CACHE, { uid: state && state.user && state.user.uid, exams: exams || [], at: Date.now() });
   } catch (e) {}
 }
 
@@ -1351,6 +1355,7 @@ requireAuth({
 function paintProfileInstant() {
   try {
     const uid = state.user.uid;
+    /* ✅ mission CORR 2 — clé déjà nominée PAR UID (isolation par nom) */
     const raw = localStorage.getItem('arv_user_cache_' + uid);
     if (raw) {
       const d = JSON.parse(raw);
@@ -1445,13 +1450,14 @@ try {
 
 function readSubjectsCache() {
   try {
-    const v = JSON.parse(localStorage.getItem(SUBJECTS_CACHE) || 'null');
+    /* ✅ mission CORR 2 — cache scoppé par compte (propriété vérifiée). */
+    const v = ArvexaUserStore.get(SUBJECTS_CACHE, null);
     if (v && v.uid === (state.user && state.user.uid) && Array.isArray(v.subjects)) return v.subjects;
   } catch (e) {}
   return [];
 }
 function writeSubjectsCache(list) {
-  try { localStorage.setItem(SUBJECTS_CACHE, JSON.stringify({ uid: state.user && state.user.uid, subjects: list })); } catch (e) {}
+  try { ArvexaUserStore.set(SUBJECTS_CACHE, { uid: state.user && state.user.uid, subjects: list }); } catch (e) {}
 }
 /* ✅ v8.85 — les VRAIES matières de l'élève (celles de SA page Résumé).
    Si l'élève n'a pas résumé d'informatique, l'informatique n'apparaît PAS. */

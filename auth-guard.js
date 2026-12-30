@@ -133,6 +133,17 @@ export async function requireAuth({
     if (user) lastKnownUid = user.uid;
     cleanup();  // ✅ C5 — unsubscribe systématique
 
+    /* ✅ mission 6 (C1) — BARRIÈRE D'AUTHENTIFICATION : la confirmation
+       Firebase de CETTE page établit l'identité AVANT que la page peinte
+       (onUser) — les caches personnels ne sont servis qu'ici. Un départ
+       sans utilisateur révoque tout accès personnel. */
+    try {
+      if (window.ArvexaUserStore && typeof window.ArvexaUserStore.confirmUid === 'function') {
+        if (user) window.ArvexaUserStore.confirmUid(user.uid);
+        else window.ArvexaUserStore.revoke();
+      }
+    } catch (eConfirm) {}
+
     if (user) {
       console.log("[AuthGuard] Session restaurée");
       if (typeof onUser === "function") onUser(user);
@@ -164,6 +175,14 @@ export async function requireAuth({
     if (resolved) {
       if (user) {
         if (looseTimer) { clearInterval(looseTimer); looseTimer = null; }
+        /* ✅ mission 6 (C1) — changement de compte confirmé par Firebase :
+           ré-confirmer l'identité (les caches de l'ancien compte sont
+           purgés par le module au switch). */
+        try {
+          if (window.ArvexaUserStore && typeof window.ArvexaUserStore.confirmUid === 'function') {
+            window.ArvexaUserStore.confirmUid(user.uid);
+          }
+        } catch (eRe) {}
         if (user.uid !== lastKnownUid) {
           lastKnownUid = user.uid;
           try {
@@ -250,14 +269,25 @@ export async function requireAuth({
     if (resolved) return;
     if (auth.currentUser) { finish(auth.currentUser); return; }
 
-    // ✅ v8.42 — session + données en cache : JAMAIS de redirection sèche ni
-    // d'écran figé. On débloque les rendus (onStale → la page affiche son
-    // contenu en cache) et on continue d'essayer en tâche de fond : le
-    // réseau peut revenir à tout moment et la session s'installera.
+    /* ✅ mission — LA SESSION EN CACHE NE PROUVE PAS L'IDENTITÉ : onStale()
+       ne peut débloquer un rendu avec des données personnelles que si
+       Firebase a confirmé un UID pour CE chargement (ArvexaUserStore.uid(),
+       établi par confirmUid depuis un événement onAuthStateChanged réel).
+       Sans confirmation : AUCUN déblocage de données du compte — le sondage
+       continue en tâche de fond (un utilisateur réellement connecté sera
+       confirmé puis peint ; une session réellement morte finit par
+       finish(null) via le flux normal — jamais d'écran figé, jamais de
+       données personnelles non confirmées). */
+    const confirmedUid = (() => {
+      try {
+        if (window.ArvexaUserStore && typeof window.ArvexaUserStore.uid === "function") return window.ArvexaUserStore.uid();
+      } catch (eConfirm) {}
+      return null;
+    })();
     const hasSession = localStorage.getItem("arvexa_session");
     const hasUserData = localStorage.getItem("arvexa_user_data");
     if (hasSession && hasUserData) {
-      if (typeof onStale === "function") { try { onStale(); } catch (e) {} }
+      if (confirmedUid && typeof onStale === "function") { try { onStale(); } catch (e) {} }
       repollTimer = setInterval(() => {
         if (resolved) { clearInterval(repollTimer); repollTimer = null; return; }
         if (auth.currentUser) {

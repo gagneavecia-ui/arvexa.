@@ -999,7 +999,10 @@ module.exports = async function handler(request, response) {
     let creditRemaining = 0;
     if (!isPremium) {
       try {
-        const creditResult = await consumeCredits(db, uid, COSTS.planner);
+        /* ✅ mission sécurité financière — le débit est journalisé sous un
+           reqId : le remboursement d'échec devra PROUVER ce débit. */
+        const creditResult = await consumeCredits(db, uid, COSTS.planner, null,
+          { reqId: 'planner:' + uid.slice(0, 8) + ':' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8), reason: 'planner_generation' });
         if (!creditResult.allowed) {
           return response.status(403).json({
             success: false,
@@ -1032,7 +1035,21 @@ module.exports = async function handler(request, response) {
       plan = buildLocalPlan(aggregated);
       // ⚡ v1.1 — l'IA n'a pas tourné (plan local gratuit) : remboursement des crédits
       if (creditMode) {
-        try { await refundCredits(db, uid, COSTS.planner); } catch (_) {}
+        try {
+          /* ✅ mission sécurité financière — remboursement SUR PREUVE : le
+             journal consume:<reqId> posé au débit ci-dessus (poches servies
+             par le journal, jamais par les montants de l'appelant). */
+          await refundCredits(db, uid, COSTS.planner, null, {
+            reqId: creditResult.reqId,
+            reason: 'planner_failed'
+          });
+        } catch (refundErr) {
+          console.error('[PLANNER] remboursement impossible:', refundErr.message);
+          try {
+            const { traceRefundFailure } = require('./_credits');
+            await traceRefundFailure(db, uid, { page: null, amount: COSTS.planner, reason: 'planner_failed', error: refundErr.message });
+          } catch (_) {}
+        }
         creditMode = false;
         creditRemaining = 0;
       }

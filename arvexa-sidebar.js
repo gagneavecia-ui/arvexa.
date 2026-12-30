@@ -171,6 +171,8 @@
           localStorage.removeItem('arvexa_session');
           localStorage.removeItem('arvexa_user_data');
           localStorage.removeItem('arvexa_last_uid');
+          /* ✅ revue — l'identité confirmée est retirée aussi (déconnexion propre) */
+          localStorage.removeItem('arvexa_sync_active_uid');
         } catch (err) {}
         window.location.replace('auth-choice.html');
       });

@@ -445,6 +445,16 @@ service cloud.firestore {
       }
     }
 
+    // ═══ ✅ MISSION SÉCURITÉ FINANCIÈRE — Pipelines OCR : SERVEUR SEUL ═══
+    // La collection ocr_pipelines (réservations/débits/statuts/remboursements
+    // OCR) est écrite et lue EXCLUSIVEMENT par l'Admin SDK des fonctions
+    // Vercel (api/_ocr_pipeline.js). AUCUN client ne peut créer, modifier ou
+    // lire un pipeline : ni le statut, ni la facturation, ni le
+    // remboursement ne sont influençables depuis le navigateur.
+    match /ocr_pipelines/{pipelineId} {
+      allow read, write: if false;
+    }
+
     // ═══════════════════════════════════════════════════════════════
     // PAIEMENTS — réservés au serveur (SDK admin)
     // ═══════════════════════════════════════════════════════════════
